@@ -63,16 +63,33 @@ cargo test -p delulu_core
 
 ### Configuration
 
-Copy `.env.local.example` to `.env.local` and fill in the values you need. Never commit `.env.local`.
+For local development, copy `.env.local.example` to `.env.local` and fill in the values you need. Never commit `.env.local`.
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `DELULU_OFFICIAL_PUBKEY` | Release builds | Ed25519 public key (hex, 32 bytes) used to verify signed local add-on manifests. `build.rs` fails a release build when unset. Debug builds accept an optional override. |
+| `DELULU_OFFICIAL_PUBKEY` | Release builds | Ed25519 public key (hex, 32 bytes) used to verify signed local add-on manifests. Must be present in the build environment for release builds; `build.rs` panics if it is missing. Debug builds also accept the value from `.env.local`. |
 | `DELULU_SUPABASE_URL` | Optional | Supabase project URL for cloud accounts. Leave empty for local-only mode. |
 | `DELULU_SUPABASE_ANON_KEY` | Optional | Supabase public anon key. Safe to embed; Row Level Security is the security boundary. |
 | `DELULU_SENTRY_DSN` | Optional | Error-monitoring DSN consumed by host shells (the core crate itself does not initialise Sentry). |
 
-`crates/core/build.rs` reads the environment first and then `.env.local` files, injecting compile-time values such as the pinned public key and Supabase configuration into the binary. In release builds the official key must come from the build environment; ambient overrides are honoured only in debug builds.
+`crates/core/build.rs` reads process environment variables first, then `.env.local` files (in the crate directory, the repo root, and the parent directory), and injects the resolved values at compile time. Resolution differs for the pinned key:
+
+- **Debug builds:** `DELULU_OFFICIAL_PUBKEY` can come from the environment or `.env.local`.
+- **Release builds:** `DELULU_OFFICIAL_PUBKEY` must be exported in the actual build environment (shell or CI). `.env.local` is intentionally ignored for this key in release, and the build fails with an explicit panic if it is unset. Supabase values may still come from `.env.local`.
+
+When building the desktop app (`delulu_desktop`) in release mode, export the key before invoking Tauri. PowerShell:
+
+```powershell
+$env:DELULU_OFFICIAL_PUBKEY = (Get-Content ..\delulu_core\.env.local | Select-String '^DELULU_OFFICIAL_PUBKEY=').ToString().Split('=', 2)[1].Trim()
+npm run tauri build
+```
+
+Or in bash:
+
+```bash
+export DELULU_OFFICIAL_PUBKEY="$(grep '^DELULU_OFFICIAL_PUBKEY=' ../delulu_core/.env.local | cut -d= -f2-)"
+npm run tauri build
+```
 
 ## Embedding
 
