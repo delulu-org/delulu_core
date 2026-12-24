@@ -1,0 +1,22 @@
+{
+  "capabilities": [
+    "meta"
+  ],
+  "description": "Adds the official IMDb rating and trailers for a TMDB title.",
+  "id": "dev.fearless.traileroo",
+  "logo": "https://raw.githubusercontent.com/KamruzzamanMahin/Signed_Local_Addons/main/traileroo/Traileroo.png",
+  "name": "Traileroo",
+  "platform_assets": {
+    "windows-x64": {
+      "binary_name": "traileroo.exe",
+      "download_url": "https://github.com/KamruzzamanMahin/Signed_Local_Addons/releases/download/traileroo-v0.2.0/traileroo.exe",
+      "entry_command": "rpc",
+      "sha256": "6a678d8338c0905f3392697ef94f3feac75c5725756b5c50bff4595ebc8420a7"
+    }
+  },
+  "protocol_version": "2.0",
+  "publisher": "fearless",
+  "signature": "bfKpHkQysjyQIGTBx3siT/HQf9W9L0/sHOH0C4Vd7dvVX//Lk8WdGzHmOtA5m7QUmgGuhECJoT+o9kjtZcb5CQ==",
+  "type": "local",
+  "version": "0.2.0"
+}

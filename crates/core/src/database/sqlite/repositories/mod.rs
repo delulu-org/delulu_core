@@ -1,0 +1,19 @@
+pub mod account_repo;
+pub mod addon_repo;
+pub mod continue_watching_repo;
+pub mod favorites_repo;
+pub mod meta_repo;
+pub mod profile_repo;
+pub mod session_store;
+pub mod watched_repo;
+pub mod watchlist_repo;
+
+pub use account_repo::SqliteAccountRepository;
+pub use addon_repo::SqliteAddonRepository;
+pub use continue_watching_repo::SqliteContinueWatchingRepository;
+pub use favorites_repo::SqliteFavoritesRepository;
+pub use meta_repo::SqliteMetaRepository;
+pub use profile_repo::SqliteProfileRepository;
+pub use session_store::InMemoryProfileSessionStore;
+pub use watched_repo::SqliteWatchedRepository;
+pub use watchlist_repo::SqliteWatchlistRepository;

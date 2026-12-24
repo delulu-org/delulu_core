@@ -1,0 +1,8 @@
+# Strip development-machine paths from the compiled binary.
+# These remaps rewrite local paths to neutral prefixes at compile time,
+# ensuring released binaries do not expose machine or developer identifiers.
+[build]
+rustflags = [
+  "--remap-path-prefix=C:\\Users\\Sparsho=/build",
+  "--remap-path-prefix=D:\\Development_Of_Delulu=/src",
+]

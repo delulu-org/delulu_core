@@ -1,0 +1,7 @@
+/target/
+.env.local
+/delulu_data/
+*.db
+*.db-wal
+*.db-shm
+*.log

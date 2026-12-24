@@ -1,0 +1,26 @@
+{
+  "api_key": {
+    "page_url": "https://www.opensubtitles.com/en/consumers",
+    "required": true
+  },
+  "capabilities": [
+    "subtitle"
+  ],
+  "description": "Official OpenSubtitles v3 subtitle provider for Delulu.",
+  "id": "dev.fearless.rosseta",
+  "logo": "https://raw.githubusercontent.com/KamruzzamanMahin/Signed_Local_Addons/main/rosseta/Rosseta.png",
+  "name": "Rosseta",
+  "platform_assets": {
+    "windows-x64": {
+      "binary_name": "rosseta.exe",
+      "download_url": "https://github.com/KamruzzamanMahin/Signed_Local_Addons/releases/download/rosseta-v0.2.0/rosseta.exe",
+      "entry_command": "rpc",
+      "sha256": "4b0f7fa7259b17bd8f7ffe8da289fb39a7ed285025feba579bcb466f029bed78"
+    }
+  },
+  "protocol_version": "2.0",
+  "publisher": "fearless",
+  "signature": "N15yeilhLGnXhqDZw+gJXk2I5d5w/oCPqsF2JB9B7Yltt2aAAblCrMF04erBU8O0kvNTHXUN/qfcIpT04hJbDw==",
+  "type": "local",
+  "version": "0.2.0"
+}
