@@ -613,16 +613,10 @@ pub async fn custom_install_addon_handler(
     // that shape is the discriminator.
     let raw_type = manifest_val.get("type").and_then(Value::as_str);
 
-    // Strict rejection of local addons
-    if raw_type.is_some_and(|t| t.eq_ignore_ascii_case("local")) {
-        return Err(AppError::Validation(
-            "Local native binary addons cannot be installed via custom manifest URL. Please install directly from the official catalog.".to_string(),
-        ));
-    }
-
     let addon_type = match raw_type {
         Some("http") => AddonType::Http,
         Some("js") => AddonType::Js,
+        Some("local") => AddonType::Local,
         None if is_stremio_manifest(&manifest_val) => AddonType::Stremio,
         None => {
             return Err(AppError::Validation(
@@ -631,7 +625,7 @@ pub async fn custom_install_addon_handler(
         }
         Some(other) => {
             return Err(AppError::Validation(format!(
-                "Unsupported addon type '{other}'. Custom installation supports 'http', 'js', and Stremio manifest URLs."
+                "Unsupported addon type '{other}'. Custom installation supports 'http', 'js', 'local', and Stremio manifest URLs."
             )));
         }
     };
@@ -667,7 +661,10 @@ pub async fn custom_install_addon_handler(
         .trim();
     let is_official_publisher = raw_publisher.eq_ignore_ascii_case("delulu");
 
-    if (is_official_delulu_id || is_official_publisher) && catalog_match.is_none() {
+    if addon_type != AddonType::Local
+        && (is_official_delulu_id || is_official_publisher)
+        && catalog_match.is_none()
+    {
         return Err(AppError::Validation(
             "The 'org.delulu.*' namespace and 'delulu' publisher are reserved for official Delulu addons.".to_string(),
         ));
@@ -767,7 +764,16 @@ pub async fn custom_install_addon_handler(
             )
             .await?
         }
-        AddonType::Local => unreachable!(),
+        AddonType::Local => {
+            LocalAddonInstaller::install_from_manifest_json(
+                manifest_val,
+                Some(manifest_url.clone()),
+                &state.storage,
+                &state.addon_repo,
+                &state.config,
+            )
+            .await?
+        }
     };
 
     // 9. Invalidate media cache so fresh addon results are immediately active

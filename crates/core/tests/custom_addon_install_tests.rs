@@ -1,9 +1,14 @@
 mod common;
 
 use common::prelude::*;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 use axum::routing::get;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use delulu_core::addons::local::installer::LocalAddonInstaller;
+use delulu_core::addons::local::trust::PAYLOAD_DOMAIN;
 
 fn sha256_hex(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -204,7 +209,7 @@ async fn test_custom_install_js_lifecycle_and_version_upgrade() {
 }
 
 #[tokio::test]
-async fn test_custom_install_rejects_local_binary_addons() {
+async fn test_custom_install_rejects_unsigned_local_binary_addons() {
     let config = Config::for_tests();
     let state = create_test_state_with_config(config);
     let router = build_client_router(state);
@@ -246,10 +251,89 @@ async fn test_custom_install_rejects_local_binary_addons() {
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["ok"], false);
-    assert!(
-        body["error"]["message"].as_str().unwrap().contains("Local native binary addons cannot be installed"),
-        "Must explicitly reject local addons with security message: {body}"
+    assert_eq!(body["error"]["code"], "verification_failed");
+}
+
+#[tokio::test]
+async fn test_custom_install_accepts_signed_local_binary_addons_without_catalog() {
+    let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+    let pubkey_hex = hex::encode(signing_key.verifying_key().to_bytes());
+
+    let mut config = Config::for_tests();
+    config.local_addon_trust.official_pubkey = Some(pubkey_hex);
+    let state = create_test_state_with_config(config);
+    let router = build_client_router(state);
+    let profile_token = provision_profile_session_over_router(&router, &test_bearer()).await;
+
+    let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_port = mock_listener.local_addr().unwrap().port();
+
+    let binary_bytes = b"fake-signed-local-addon-binary".to_vec();
+    let binary_sha256 = sha256_hex(&binary_bytes);
+    let bin_url = format!("https://127.0.0.1:{mock_port}/addon.bin");
+
+    let mut manifest = json!({
+        "id": "org.delulu.signed-local",
+        "name": "Signed Local Addon",
+        "version": "1.0.0",
+        "type": "local",
+        "protocol_version": "2.0",
+        "description": "Validly signed local addon installed without catalog",
+        "publisher": "delulu",
+        "logo": "https://example.com/logo.png",
+        "capabilities": ["direct_stream"],
+        "platform_assets": {},
+    });
+    manifest["platform_assets"][LocalAddonInstaller::current_platform_key()] = json!({
+        "download_url": bin_url,
+        "binary_name": if cfg!(windows) { "addon.exe" } else { "addon" },
+        "sha256": binary_sha256,
+        "entry_command": "rpc",
+    });
+
+    let canonical = serde_json::to_vec(&manifest).unwrap();
+    let mut payload = Vec::with_capacity(PAYLOAD_DOMAIN.len() + canonical.len());
+    payload.extend_from_slice(PAYLOAD_DOMAIN);
+    payload.extend_from_slice(&canonical);
+    manifest["signature"] = json!(STANDARD.encode(signing_key.sign(&payload).to_bytes()));
+
+    let mock_app = axum::Router::new()
+        .route("/manifest.json", get(move || {
+            let m = manifest.clone();
+            async move { axum::Json(m) }
+        }))
+        .route("/addon.bin", get(move || {
+            let b = binary_bytes.clone();
+            async move { b }
+        }));
+
+    tokio::spawn(async move {
+        axum::serve(mock_listener, mock_app).await.unwrap();
+    });
+
+    let manifest_url = format!("http://127.0.0.1:{mock_port}/manifest.json");
+
+    let (status, body) = send_json_with_session(
+        &router,
+        "POST",
+        "/api/v1/addons/custom-install",
+        &test_bearer(),
+        &profile_token,
+        Some(json!({ "manifest_url": manifest_url })),
+    )
+    .await;
+
+    // Mock server speaks plain HTTP, so after passing catalog bypass, contract validation,
+    // and Ed25519 signature verification, it reaches the HTTPS binary download and fails on TLS/network.
+    assert_ne!(
+        body["error"]["code"], "verification_failed",
+        "Signed local manifest must pass signature verification: {body}"
     );
+    assert_ne!(
+        body["error"]["code"], "validation_error",
+        "Signed org.delulu.* local manifest must pass without catalog: {body}"
+    );
+    assert_ne!(status, StatusCode::NOT_FOUND, "Must not require catalog lookup: {body}");
 }
 
 #[tokio::test]
@@ -292,7 +376,7 @@ async fn test_custom_install_anti_spoofing_tamper_defense() {
     // Inject into state.catalog
     {
         let mut cat = state.catalog.write().await;
-        cat.js.addons.push(delulu_core::addons::catalog::CatalogAddonEntry {
+        cat.addons.push(delulu_core::addons::catalog::CatalogAddonEntry {
             id: "dev.fearless.scrapyjs".to_string(),
             name: "ScrapyJS".to_string(),
             version: "0.1.0".to_string(),
