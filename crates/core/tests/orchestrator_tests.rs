@@ -1190,7 +1190,10 @@ async fn test_meta_batch_concurrency_dedupe_cap_and_early_cutoff() {
                                 .expect("701 and 702 must run concurrently");
                             axum::Json(json!({
                                 "imdb_id": "tt0702",
-                                "overall_imdb_rating": 7.5
+                                "overall_imdb_rating": 7.5,
+                                "tomatometer": { "score": 82, "state": "fresh" },
+                                "popcornmeter": { "score": 85, "state": "full" },
+                                "metacritic_score": 74
                             }))
                         }
                         704 => {
@@ -1198,7 +1201,9 @@ async fn test_meta_batch_concurrency_dedupe_cap_and_early_cutoff() {
                             axum::Json(json!({
                                 "imdb_id": "tt0704",
                                 "overall_imdb_rating": 8.4,
-                                "tomatometer": { "score": 88, "state": "fresh" }
+                                "tomatometer": { "score": 88, "state": "fresh" },
+                                "popcornmeter": { "score": 90, "state": "verified_hot" },
+                                "metacritic_score": 80
                             }))
                         }
                         _ => axum::Json(json!({})),
@@ -1214,14 +1219,20 @@ async fn test_meta_batch_concurrency_dedupe_cap_and_early_cutoff() {
                         return axum::Json(json!({
                             "imdb_id": "tt0703",
                             "overall_imdb_rating": 9.0,
-                            "episode_imdb_ratings": { "1": 9.2 }
+                            "episode_imdb_ratings": { "1": 9.2 },
+                            "tomatometer": { "score": 91, "state": "certified_fresh" },
+                            "popcornmeter": { "score": 94, "state": "verified_hot" },
+                            "metacritic_score": 86
                         }));
                     }
                     if id == 705 {
                         return axum::Json(json!({
                             "imdb_id": "tt0705",
                             "overall_imdb_rating": 8.9,
-                            "episode_imdb_ratings": { "1": 9.1 }
+                            "episode_imdb_ratings": { "1": 9.1 },
+                            "tomatometer": { "score": 89, "state": "fresh" },
+                            "popcornmeter": { "score": 91, "state": "verified_hot" },
+                            "metacritic_score": 81
                         }));
                     }
                     axum::Json(json!({}))
