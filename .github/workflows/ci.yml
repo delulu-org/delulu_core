@@ -8,10 +8,13 @@ on:
 
 jobs:
   check-and-test:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
