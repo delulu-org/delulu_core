@@ -78,10 +78,13 @@ mod tests {
 
     fn local_record(addon_id: &str) -> InstalledAddonRecord {
         InstalledAddonRecord {
+            uid: crate::addons::compute_addon_uid(AddonType::Local, addon_id, None),
             addon_id: addon_id.to_string(),
             addon_type: AddonType::Local,
             name: addon_id.to_string(),
             version: "1.0.0".to_string(),
+            available_version: None,
+            last_update_check_at: 0,
             base_url: None,
             installed_from: None,
             manifest_json: "{}".to_string(),

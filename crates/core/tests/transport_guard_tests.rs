@@ -150,7 +150,6 @@ async fn test_media_resolution_requires_a_profile_session() {
     // batch form.
     for (method, uri) in [
         ("GET", "/api/v1/streams/movie/550"),
-        ("POST", "/api/v1/meta/trailers"),
         ("POST", "/api/v1/meta/ratings"),
         ("GET", "/api/v1/subtitles/movie/550"),
     ] {
@@ -170,7 +169,7 @@ async fn test_media_resolution_requires_a_profile_session() {
     let (status, body) = send_json_with_session(
         &app,
         "POST",
-        "/api/v1/meta/trailers",
+        "/api/v1/meta/ratings",
         auth,
         "not-a-real-session",
         None,

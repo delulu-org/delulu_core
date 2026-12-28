@@ -78,7 +78,8 @@ pub fn authorize(
         return Ok(());
     };
 
-    let decrypted = vault.decrypt(encrypted).map_err(|e| {
+    let uid = record.effective_uid();
+    let decrypted = vault.decrypt_for_uid(&uid, encrypted).map_err(|e| {
         tracing::error!(
             "[addons] Failed to decrypt API key for addon '{}': {e}",
             record.addon_id
@@ -236,10 +237,17 @@ mod tests {
         installed_from: Option<&str>,
     ) -> InstalledAddonRecord {
         InstalledAddonRecord {
+            uid: crate::addons::compute_addon_uid(
+                addon_type,
+                "dev.delulu.fake",
+                installed_from,
+            ),
             addon_id: "dev.delulu.fake".to_string(),
             addon_type,
             name: "Fake".to_string(),
             version: "1.0.0".to_string(),
+            available_version: None,
+            last_update_check_at: 0,
             base_url: base_url.map(str::to_string),
             installed_from: installed_from.map(str::to_string),
             manifest_json: "{}".to_string(),

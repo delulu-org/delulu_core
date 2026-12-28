@@ -65,7 +65,13 @@ pub fn resolve_binary(
             ))
         })?;
 
-    let path = storage.addon_binary_path(&record.addon_id, name)?;
+    let uid = record.effective_uid();
+    let uid_path = storage.addon_binary_path(&uid, name)?;
+    let path = if uid_path.is_file() {
+        uid_path
+    } else {
+        storage.addon_binary_path(&record.addon_id, name)?
+    };
     if !path.is_file() {
         return Err(AppError::AddonNotFound(format!(
             "Local addon '{}' binary is missing at {}; reinstall it",
@@ -91,10 +97,13 @@ mod tests {
 
     fn record(binary_name: Option<&str>, sha256: Option<&str>) -> InstalledAddonRecord {
         InstalledAddonRecord {
+            uid: crate::addons::compute_addon_uid(AddonType::Local, ADDON_ID, None),
             addon_id: ADDON_ID.to_string(),
             addon_type: AddonType::Local,
             name: "Fake".to_string(),
             version: "1.0.0".to_string(),
+            available_version: None,
+            last_update_check_at: 0,
             base_url: None,
             installed_from: None,
             manifest_json: "{}".to_string(),

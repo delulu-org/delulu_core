@@ -20,10 +20,9 @@ pub mod meta;
 pub mod models;
 pub mod streams;
 pub mod subtitles;
-pub mod trailer_guard;
 
 pub use cache::MediaCacheManager;
-pub use meta::{MetaEnricher, RatingItemResult, TrailerItemResult};
+pub use meta::{MetaEnricher, RatingItemResult};
 pub use models::{
     AddonFailure, MediaTypeParam, StreamKind, UiStreamItem, UiSubtitleItem,
 };
@@ -158,23 +157,6 @@ impl AddonOrchestrator {
             self.endpoint.clone(),
             req,
         )
-    }
-
-    /// Query and enrich trailers across all meta-capable addons.
-    pub async fn resolve_trailers(
-        &self,
-        meta_repo: &Arc<dyn MetaRepository>,
-        items: Vec<(dad_local_core::MediaType, u32, Option<u32>)>,
-    ) -> Result<Vec<TrailerItemResult>> {
-        MetaEnricher::resolve_trailers(
-            meta_repo,
-            &self.addon_repo,
-            &self.vault,
-            &self.storage,
-            self.outbound,
-            items,
-        )
-        .await
     }
 
     /// Query and enrich ratings across all meta-capable addons.

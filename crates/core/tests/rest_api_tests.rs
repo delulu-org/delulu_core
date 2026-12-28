@@ -467,26 +467,10 @@ async fn test_media_orchestrator_api_endpoints_and_validation() {
     let (_, tv_done) = sse_items_and_done(&events, "stream");
     assert_eq!(tv_done["status"], "completed");
 
-    // 5. POST /api/v1/meta/trailers & POST /api/v1/meta/ratings -> 200 OK (empty when no addons)
+    // 5. POST /api/v1/meta/ratings -> 200 OK (empty when no addons)
     let body = serde_json::json!({
         "items": [{ "media_type": "movie", "tmdb_id": 550 }]
     });
-    let req = Request::builder()
-        .uri("/api/v1/meta/trailers")
-        .method("POST")
-        .header("Authorization", test_bearer())
-        .header("x-profile-token", &session)
-        .header("Content-Type", "application/json")
-        .body(Body::from(serde_json::to_vec(&body).unwrap()))
-        .unwrap();
-    let resp = router.clone().oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    let val: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(val["ok"], true);
-    assert_eq!(val["results"][0]["tmdb_id"], 550);
-    assert_eq!(val["results"][0]["media_type"], "movie");
-
     let req = Request::builder()
         .uri("/api/v1/meta/ratings")
         .method("POST")
@@ -546,7 +530,7 @@ async fn test_meta_batch_ids_limit_5() {
         .map(|i| serde_json::json!({ "media_type": "movie", "tmdb_id": i }))
         .collect();
     let ok_req = Request::builder()
-        .uri("/api/v1/meta/trailers")
+        .uri("/api/v1/meta/ratings")
         .method("POST")
         .header("Host", "127.0.0.1:27650")
         .header("Authorization", test_bearer())
@@ -559,13 +543,13 @@ async fn test_meta_batch_ids_limit_5() {
     let ok_resp = app.clone().oneshot(ok_req).await.unwrap();
     assert_eq!(ok_resp.status(), StatusCode::OK);
 
-    // 6 items > limit of 5 -> 400 Bad Request on both trailers and ratings
+    // 6 items > limit of 5 -> 400 Bad Request on ratings
     let over_items: Vec<serde_json::Value> = (1..=6)
         .map(|i| serde_json::json!({ "media_type": "movie", "tmdb_id": i }))
         .collect();
     let over_body = serde_json::to_vec(&serde_json::json!({ "items": over_items })).unwrap();
 
-    for uri in ["/api/v1/meta/trailers", "/api/v1/meta/ratings"] {
+    for uri in ["/api/v1/meta/ratings"] {
         let req = Request::builder()
             .uri(uri)
             .method("POST")

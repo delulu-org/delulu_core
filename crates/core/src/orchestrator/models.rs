@@ -232,7 +232,12 @@ pub struct UiMetaResponse {
     pub overall_imdb_rating: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub episode_imdb_ratings: Option<BTreeMap<u32, f64>>,
-    pub trailers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tomatometer: Option<dad_local_core::TomatometerRating>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popcornmeter: Option<dad_local_core::PopcornmeterRating>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metacritic_score: Option<u8>,
     /// Per-addon failures that happened while collecting this response. Never
     /// cached: a cached reply describes data that was already gathered, so it has
     /// no live failures to report.

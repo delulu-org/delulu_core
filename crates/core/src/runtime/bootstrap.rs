@@ -152,6 +152,7 @@ pub async fn build_state(config: Arc<Config>) -> Result<AppState> {
         config.capabilities,
         config.outbound,
     );
+    spawn_addon_update_check(addon_repo.clone(), config.outbound);
 
     let supabase = match (&config.supabase_url, &config.supabase_anon_key) {
         (Some(url), Some(key)) => crate::auth::SupabaseClient::new(url, key, config.outbound).ok(),
@@ -472,7 +473,7 @@ fn spawn_torrent_stats_ticker(
     });
 }
 
-/// Spawn the periodic 1-hour background catalog re-sync task.
+/// Spawn the periodic 24h-throttled background catalog re-sync task.
 fn spawn_catalog_sync(
     catalog: Arc<RwLock<crate::addons::catalog::AddonCatalogStore>>,
     addon_repo: Arc<dyn AddonRepository>,
@@ -483,16 +484,30 @@ fn spawn_catalog_sync(
         let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(3600));
         loop {
             // First tick fires immediately on boot without blocking Core::bind.
+            // Uses `only_due = true` so catalogs synced within 24h hit zero network.
             interval.tick().await;
-            tracing::info!("[Catalog] Background catalog sync starting");
-            let fresh = CatalogManager::sync_all_catalogs(
+            let fresh = CatalogManager::sync_catalogs_with_policy(
                 &addon_repo,
                 capabilities,
                 outbound,
+                true,
             )
             .await;
             *catalog.write().await = fresh;
-            tracing::info!("[Catalog] Background catalog sync completed");
+        }
+    });
+}
+
+/// Spawn the periodic 24h-throttled background addon update check task (non-blocking).
+fn spawn_addon_update_check(
+    addon_repo: Arc<dyn AddonRepository>,
+    outbound: crate::net::OutboundPolicy,
+) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(3600));
+        loop {
+            interval.tick().await;
+            let _ = crate::addons::catalog::check_all_addon_updates(&addon_repo, outbound, true).await;
         }
     });
 }

@@ -71,9 +71,6 @@ pub trait AccountRepository: Send + Sync {
 
     /// Update display name or email on account.
     async fn update_account(&self, id: &str, dto: UpdateAccountDto) -> Result<Account>;
-
-    /// Delete account (cascades to all profiles and sessions).
-    async fn delete_account(&self, id: &str) -> Result<()>;
 }
 
 // ── Profile System (Phase 2B) ────────────────────────────────────────────────
@@ -453,7 +450,23 @@ pub trait ProfileSessionStore: Send + Sync {
 
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogItemRecord {
+    pub catalog_url: String,
+    pub uid: String,
+    pub addon_id: String,
+    pub addon_type: AddonType,
+    pub name: String,
+    pub version: String,
+    pub description: Option<String>,
+    pub publisher: Option<String>,
+    pub manifest_url: String,
+    pub logo: Option<String>,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledAddonRecord {
+    pub uid: String,
     pub addon_id: String,
     pub addon_type: AddonType,
     pub name: String,
@@ -489,11 +502,25 @@ pub struct InstalledAddonRecord {
     pub api_key_required: bool,
     pub api_key_page_url: Option<String>,
     pub api_key_encrypted: Option<String>,
+    pub available_version: Option<String>,
+    pub last_update_check_at: i64,
     pub installed_at: i64,
     pub updated_at: i64,
 }
 
 impl InstalledAddonRecord {
+    pub fn effective_uid(&self) -> String {
+        if !self.uid.is_empty() {
+            self.uid.clone()
+        } else {
+            crate::addons::types::compute_addon_uid(
+                self.addon_type,
+                &self.addon_id,
+                self.installed_from.as_deref(),
+            )
+        }
+    }
+
     pub fn is_authorized(&self) -> bool {
         if !self.api_key_required {
             true
@@ -516,8 +543,9 @@ impl InstalledAddonRecord {
         if !self.api_key_required {
             (true, None)
         } else {
+            let uid = self.effective_uid();
             match &self.api_key_encrypted {
-                Some(enc) if !enc.trim().is_empty() => match vault.decrypt(enc) {
+                Some(enc) if !enc.trim().is_empty() => match vault.decrypt_for_uid(&uid, enc) {
                     Ok(_) => (true, Some("valid".to_string())),
                     Err(_) => (false, Some("API key must be re-entered".to_string())),
                 },
@@ -530,6 +558,9 @@ impl InstalledAddonRecord {
 
 #[async_trait]
 pub trait AddonRepository: Send + Sync {
+    /// Retrieve an installed add-on by deterministic UID.
+    async fn get_addon_by_uid(&self, uid: &str) -> Result<Option<InstalledAddonRecord>>;
+
     /// Retrieve an installed add-on by composite identity (addon_type, addon_id).
     async fn get_addon(
         &self,
@@ -544,17 +575,39 @@ pub trait AddonRepository: Send + Sync {
     async fn list_addons_by_type(&self, addon_type: AddonType)
         -> Result<Vec<InstalledAddonRecord>>;
 
-    /// Upsert an add-on record, resolving conflict on (addon_type, addon_id).
+    /// List installed add-ons with server-side type filter, search query, and pagination.
+    async fn list_addons_paginated(
+        &self,
+        addon_type: Option<AddonType>,
+        q: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<InstalledAddonRecord>, usize)>;
+
+    /// Upsert an add-on record, resolving conflict on `uid`.
     async fn upsert_addon(&self, record: InstalledAddonRecord) -> Result<()>;
 
-    /// Delete an installed add-on targeting the specific composite identity.
+    /// Delete an installed add-on by UID.
+    async fn delete_addon_by_uid(&self, uid: &str) -> Result<()>;
+
+    /// Delete an installed add-on targeting (addon_type, addon_id).
     async fn delete_addon(&self, addon_type: AddonType, addon_id: &str) -> Result<()>;
 
-    /// Update enabled status for the specific composite identity.
+    /// Update enabled status by UID.
+    async fn set_enabled_by_uid(&self, uid: &str, enabled: bool) -> Result<()>;
+
+    /// Update enabled status for (addon_type, addon_id).
     async fn set_enabled(&self, addon_type: AddonType, addon_id: &str, enabled: bool)
         -> Result<()>;
 
-    /// Update or clear encrypted API key for the specific composite identity.
+    /// Update or clear encrypted API key by UID.
+    async fn set_addon_api_key_by_uid(
+        &self,
+        uid: &str,
+        encrypted_key: Option<&str>,
+    ) -> Result<()>;
+
+    /// Update or clear encrypted API key for (addon_type, addon_id).
     async fn set_addon_api_key(
         &self,
         addon_type: AddonType,
@@ -562,14 +615,46 @@ pub trait AddonRepository: Send + Sync {
         encrypted_key: Option<&str>,
     ) -> Result<()>;
 
+    /// Persist update-check result (`available_version`, `last_update_check_at`) for a UID.
+    async fn set_addon_update_info_by_uid(
+        &self,
+        uid: &str,
+        available_version: Option<&str>,
+        checked_at: i64,
+    ) -> Result<()>;
+
     /// List user-installed catalog source URLs ordered by addition time.
     async fn list_catalog_sources(&self) -> Result<Vec<String>>;
+
+    /// List catalog sources with their `last_synced_at` timestamps.
+    async fn list_catalog_sources_with_sync(&self) -> Result<Vec<(String, i64)>>;
 
     /// Save a validated catalog source URL.
     async fn add_catalog_source(&self, url: &str) -> Result<()>;
 
-    /// Remove a catalog source URL.
+    /// Remove a catalog source URL (cascades to `catalog_items`).
     async fn remove_catalog_source(&self, url: &str) -> Result<()>;
+
+    /// Atomically replace cached items for a catalog URL and update `last_synced_at`.
+    async fn replace_catalog_items(
+        &self,
+        catalog_url: &str,
+        items: &[CatalogItemRecord],
+        synced_at: i64,
+    ) -> Result<()>;
+
+    /// Query cached catalog items with server-side type/search filtering and pagination.
+    async fn list_catalog_items_paginated(
+        &self,
+        addon_type: Option<AddonType>,
+        q: Option<&str>,
+        limit: usize,
+        offset: usize,
+        include_local: bool,
+    ) -> Result<(Vec<CatalogItemRecord>, usize)>;
+
+    /// Fetch a single cached catalog item by UID.
+    async fn get_catalog_item_by_uid(&self, uid: &str) -> Result<Option<CatalogItemRecord>>;
 }
 
 
@@ -817,36 +902,28 @@ pub trait WatchedRepository: Send + Sync {
 
 // ── Relational Metadata Repository ───────────────────────────────────────────
 
+#[derive(Debug, Clone, Default)]
+pub struct TitleMetaRecord {
+    pub imdb_id: Option<String>,
+    pub overall_imdb_rating: Option<f64>,
+    pub tomatometer: Option<dad_local_core::TomatometerRating>,
+    pub popcornmeter: Option<dad_local_core::PopcornmeterRating>,
+    pub metacritic_score: Option<u8>,
+}
+
 #[async_trait]
 pub trait MetaRepository: Send + Sync {
-    async fn get_cached_trailers(
-        &self,
-        media_type: &str,
-        tmdb_id: u32,
-        season: Option<u32>,
-    ) -> Result<Option<Vec<String>>>;
-
-    async fn save_trailers(
-        &self,
-        media_type: &str,
-        tmdb_id: u32,
-        season: Option<u32>,
-        trailers: &[String],
-        ttl_secs: i64,
-    ) -> Result<()>;
-
     async fn get_cached_title_meta(
         &self,
         media_type: &str,
         tmdb_id: u32,
-    ) -> Result<Option<(Option<String>, Option<f64>)>>;
+    ) -> Result<Option<TitleMetaRecord>>;
 
     async fn save_title_meta(
         &self,
         media_type: &str,
         tmdb_id: u32,
-        imdb_id: Option<&str>,
-        overall_rating: Option<f64>,
+        meta: &TitleMetaRecord,
         ttl_secs: i64,
     ) -> Result<()>;
 

@@ -129,11 +129,38 @@ impl AppError {
             ),
             AppError::Http(e) => {
                 tracing::warn!("[HttpError] Upstream communication failed: {e}");
-                (
-                    StatusCode::BAD_GATEWAY,
-                    "upstream_error",
-                    "Failed to communicate with remote upstream service".to_string(),
-                )
+                if e.is_timeout() {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        "upstream_timeout",
+                        "Remote server timed out — please try again.".to_string(),
+                    )
+                } else if e.is_connect() {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        "upstream_unreachable",
+                        "Could not connect to remote server — check the URL or your connection."
+                            .to_string(),
+                    )
+                } else if let Some(status) = e.status() {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        "upstream_http_error",
+                        format!("Remote server returned HTTP {}.", status.as_u16()),
+                    )
+                } else if e.is_decode() {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        "upstream_invalid_response",
+                        "Remote server returned an invalid or unreadable response.".to_string(),
+                    )
+                } else {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        "upstream_error",
+                        "Failed to communicate with remote server.".to_string(),
+                    )
+                }
             }
             AppError::Database(e) => {
                 tracing::error!("[DatabaseError] Internal database operation failed: {e}");
@@ -201,5 +228,23 @@ impl axum::response::IntoResponse for AppError {
             }
         }));
         (status, body).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn dns_failure_is_human_readable_and_hides_os_error() {
+        let err = crate::net::validate_url(
+            "https://nonexistent.invalid.example/catalog.json",
+            true,
+            crate::net::OutboundPolicy::default(),
+        )
+        .await
+        .unwrap_err();
+        let (_, code, msg) = err.response_parts();
+        assert_eq!(code, "validation_error");
+        assert!(msg.contains("Could not reach 'nonexistent.invalid.example'"));
+        assert!(!msg.contains("os error"));
     }
 }

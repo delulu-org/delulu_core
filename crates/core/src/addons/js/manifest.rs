@@ -104,8 +104,10 @@ impl JsAddonManifest {
     pub fn parse(raw: &Value, policy: OutboundPolicy) -> Result<Self> {
         reject_signing_fields(raw)?;
 
-        let mut manifest: Self = serde_json::from_value(raw.clone())
-            .map_err(|e| AppError::Verification(format!("Invalid JS addon manifest: {e}")))?;
+        let mut manifest: Self = serde_json::from_value(raw.clone()).map_err(|e| {
+            tracing::warn!("[JsManifest] Invalid manifest JSON: {e}");
+            AppError::Verification("Invalid JS addon manifest format.".to_string())
+        })?;
 
         // Normalize author hash to lowercase
         manifest.bundle.sha256 = manifest.bundle.sha256.trim().to_ascii_lowercase();

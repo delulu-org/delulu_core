@@ -89,7 +89,13 @@ pub fn resolve_bundle(
             ))
         })?;
 
-    let path = storage.js_addon_bundle_path(&record.addon_id)?;
+    let uid = record.effective_uid();
+    let uid_path = storage.js_addon_bundle_path(&uid)?;
+    let path = if uid_path.is_file() {
+        uid_path
+    } else {
+        storage.js_addon_bundle_path(&record.addon_id)?
+    };
     if !path.is_file() {
         return Err(AppError::AddonNotFound(format!(
             "JS addon '{}' bundle is missing at {}; reinstall it",

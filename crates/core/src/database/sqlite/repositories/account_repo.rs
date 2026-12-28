@@ -282,22 +282,4 @@ impl AccountRepository for SqliteAccountRepository {
             created_at: acc.created_at,
         })
     }
-
-    async fn delete_account(&self, id: &str) -> Result<()> {
-        let db = self.db.clone();
-        let id = id.to_string();
-
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            let conn = db.get_conn()?;
-            let rows = conn
-                .execute("DELETE FROM accounts WHERE id = ?1", params![id])
-                .map_err(|e| AppError::Database(e.to_string()))?;
-            if rows == 0 {
-                return Err(AppError::NotFound("Account not found".to_string()));
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|e| AppError::Database(format!("Join error: {e}")))?
-    }
 }

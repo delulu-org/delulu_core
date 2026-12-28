@@ -64,9 +64,9 @@ async fn test_atomic_install_with_author_sha256_verification() {
     assert!(record.is_installed);
     assert!(record.is_enabled);
 
-    // 2. Verify file exists on disk under storage/addons/js/org.delulu.stream-scraper/bundle.js
+    // 2. Verify file exists on disk under storage/addons/js/<uid>/bundle.js
     let bundle_path = storage
-        .js_addon_bundle_path("org.delulu.stream-scraper")
+        .js_addon_bundle_path(&record.uid)
         .expect("bundle path");
     assert!(bundle_path.is_file());
     let saved_bytes = tokio::fs::read(&bundle_path).await.expect("read saved bundle");
@@ -182,7 +182,7 @@ async fn test_resolve_bundle_and_preflight_anti_tamper_guard() {
 
     // 2. Simulate offline tampering on disk (attacker alters 1 byte in bundle.js)
     let bundle_path = storage
-        .js_addon_bundle_path(&record.addon_id)
+        .js_addon_bundle_path(&record.uid)
         .expect("path");
     tokio::fs::write(&bundle_path, b"export default { name: 'HackedScraper' };")
         .await
@@ -261,7 +261,7 @@ async fn test_ghost_uninstall_reconciliation_and_restoration() {
     );
 
     // 1. Ghost uninstall: delete bundle.js from disk (simulates user or antivirus deletion)
-    let bundle_path = storage.js_addon_bundle_path(&record.addon_id).unwrap();
+    let bundle_path = storage.js_addon_bundle_path(&record.uid).unwrap();
     tokio::fs::remove_file(&bundle_path).await.unwrap();
     assert!(!bundle_path.exists());
 
@@ -294,12 +294,12 @@ async fn test_ghost_uninstall_reconciliation_and_restoration() {
     assert!(demoted_again.is_empty(), "idempotent reconciliation");
 
     // 5. Clean storage deletion: folder was left behind, so deleting it removes it
-    let cleaned = storage.delete_addon_js_dir(&record.addon_id).await.unwrap();
+    let cleaned = storage.delete_addon_js_dir(&record.uid).await.unwrap();
     assert!(cleaned, "directory should be removed");
-    assert!(!storage.js_addon_dir(&record.addon_id).unwrap().exists());
+    assert!(!storage.js_addon_dir(&record.uid).unwrap().exists());
 
     // Calling delete again should return false since directory is already gone
-    let cleaned_again = storage.delete_addon_js_dir(&record.addon_id).await.unwrap();
+    let cleaned_again = storage.delete_addon_js_dir(&record.uid).await.unwrap();
     assert!(!cleaned_again, "already deleted directory returns false");
 }
 

@@ -66,6 +66,7 @@ CREATE INDEX IF NOT EXISTS idx_profile_sessions_profile ON profile_sessions(prof
 CREATE INDEX IF NOT EXISTS idx_profile_sessions_owner ON profile_sessions(owner_id);
 
 CREATE TABLE IF NOT EXISTS addon_states (
+    uid TEXT PRIMARY KEY,
     addon_type TEXT NOT NULL,
     addon_id TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -74,7 +75,7 @@ CREATE TABLE IF NOT EXISTS addon_states (
     -- `installed_from` is provenance only (the URL the manifest was fetched
     -- from); it is never used to derive the address.
     base_url TEXT,
-    installed_from TEXT,
+    installed_from TEXT NOT NULL DEFAULT '',
     manifest_json TEXT NOT NULL,
     is_enabled INTEGER NOT NULL DEFAULT 1,
     is_installed INTEGER NOT NULL DEFAULT 1,
@@ -88,9 +89,11 @@ CREATE TABLE IF NOT EXISTS addon_states (
     api_key_required INTEGER NOT NULL DEFAULT 0,
     api_key_page_url TEXT,
     api_key_encrypted TEXT,
+    available_version TEXT,
+    last_update_check_at INTEGER NOT NULL DEFAULT 0,
     installed_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    PRIMARY KEY (addon_type, addon_id)
+    UNIQUE (addon_type, addon_id, installed_from)
 );
 
 CREATE INDEX IF NOT EXISTS idx_addon_states_type ON addon_states(addon_type);
@@ -177,24 +180,17 @@ CREATE TABLE IF NOT EXISTS media_title_meta (
     tmdb_id INTEGER NOT NULL,
     imdb_id TEXT,
     overall_imdb_rating REAL,
+    tomatometer_score INTEGER,
+    tomatometer_state TEXT,
+    popcornmeter_score INTEGER,
+    popcornmeter_state TEXT,
+    metacritic_score INTEGER,
     updated_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
     PRIMARY KEY (media_type, tmdb_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_media_title_meta_expires ON media_title_meta(expires_at);
-
-CREATE TABLE IF NOT EXISTS media_trailers (
-    media_type TEXT NOT NULL CHECK (media_type IN ('movie', 'tv')),
-    tmdb_id INTEGER NOT NULL,
-    season_number INTEGER NOT NULL DEFAULT 0,
-    trailers_json TEXT NOT NULL,
-    updated_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL,
-    PRIMARY KEY (media_type, tmdb_id, season_number)
-);
-
-CREATE INDEX IF NOT EXISTS idx_media_trailers_expires ON media_trailers(expires_at);
 
 CREATE TABLE IF NOT EXISTS media_episode_ratings (
     tmdb_id INTEGER NOT NULL,
@@ -217,5 +213,24 @@ CREATE TABLE IF NOT EXISTS local_engine_settings (
 
 CREATE TABLE IF NOT EXISTS catalog_sources (
     url TEXT PRIMARY KEY,
-    added_at INTEGER NOT NULL
+    added_at INTEGER NOT NULL,
+    last_synced_at INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS catalog_items (
+    catalog_url TEXT NOT NULL REFERENCES catalog_sources(url) ON DELETE CASCADE,
+    uid TEXT NOT NULL,
+    addon_id TEXT NOT NULL,
+    addon_type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    description TEXT,
+    publisher TEXT,
+    manifest_url TEXT NOT NULL,
+    logo TEXT,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (catalog_url, uid)
+);
+
+CREATE INDEX IF NOT EXISTS idx_catalog_items_type ON catalog_items(addon_type);
+CREATE INDEX IF NOT EXISTS idx_catalog_items_uid ON catalog_items(uid);

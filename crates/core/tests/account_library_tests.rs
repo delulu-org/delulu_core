@@ -466,38 +466,7 @@ async fn test_account_watchlist_favorites_watched_lifecycle() {
     let resp = router.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
-    // 11. Trailers via POST /api/v1/meta/trailers
-    let trailers_body = serde_json::json!({
-        "items": [
-            { "media_type": "movie", "tmdb_id": 550 },
-            { "media_type": "movie", "tmdb_id": 680 },
-            { "media_type": "movie", "tmdb_id": 13 }
-        ]
-    });
-    let req = Request::builder()
-        .uri("/api/v1/meta/trailers")
-        .method("POST")
-        .header("Authorization", test_bearer())
-        .header("x-profile-token", &ptoken)
-        .header("Content-Type", "application/json")
-        .body(Body::from(serde_json::to_vec(&trailers_body).unwrap()))
-        .unwrap();
-    let resp = router.clone().oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let val: serde_json::Value =
-        serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
-    assert_eq!(val["ok"], true);
-    assert_eq!(val["count"], 3);
-    let results = val["results"].as_array().unwrap();
-    assert_eq!(results.len(), 3);
-    assert_eq!(results[0]["tmdb_id"], 550);
-    assert_eq!(results[0]["trailers"], json!([]));
-    assert_eq!(results[1]["tmdb_id"], 680);
-    assert_eq!(results[1]["trailers"], json!([]));
-    assert_eq!(results[2]["tmdb_id"], 13);
-    assert_eq!(results[2]["trailers"], json!([]));
-
-    // 12. Heterogeneous Mixed (Movie + TV) in ratings via POST /api/v1/meta/ratings
+    // 11. Heterogeneous Mixed (Movie + TV) in ratings via POST /api/v1/meta/ratings
     let batch_mixed = serde_json::json!({
         "items": [
             { "media_type": "movie", "tmdb_id": 550 },

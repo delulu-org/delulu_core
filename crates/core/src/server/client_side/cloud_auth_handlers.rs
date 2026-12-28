@@ -323,7 +323,8 @@ async fn cloud_callback_inner(state: AppState, body: CloudCallbackBody) -> Resul
         // ── Branch 2: standard OAuth/PKCE authorization code ──
         let (code, state_param) = if let Some(ref raw_url) = body.url {
             let parsed = reqwest::Url::parse(raw_url).map_err(|e| {
-                AppError::Validation(format!("Invalid callback URL '{raw_url}': {e}"))
+                tracing::warn!("[CloudAuth] Invalid callback URL '{raw_url}': {e}");
+                AppError::Validation("Invalid OAuth callback URL.".to_string())
             })?;
             let mut code_val = None;
             let mut state_val = None;

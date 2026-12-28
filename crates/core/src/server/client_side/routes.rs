@@ -5,7 +5,7 @@ use crate::error::AppError;
 use crate::server::client_side::handlers::{
     add_catalog_source_handler, add_to_favorites_handler, add_to_watchlist_handler, batch_meta_status_handler,
     check_favorites_handler, check_watched_handler, check_watchlist_handler,
-    clear_engine_cache_handler, delete_account_handler, delete_addon_api_key_handler, delete_continue_watching_handler,
+    clear_engine_cache_handler, delete_addon_api_key_handler, delete_continue_watching_handler,
     dismiss_up_next_handler, get_account_handler, get_addon_handler, get_addon_health_handler, get_catalog_by_type_handler,
     get_catalog_item_handler, get_continue_watching_handler, get_engine_settings_handler,
     get_library_ids_handler, get_library_status_handler, get_meta_status_handler,
@@ -15,8 +15,13 @@ use crate::server::client_side::handlers::{
     mutate_watched_handler, refresh_catalog_handler, remove_catalog_source_handler, remove_from_favorites_handler,
     remove_from_favorites_path_handler, remove_from_watchlist_handler,
     remove_from_watchlist_path_handler, remove_watched_by_id_handler, remove_watched_handler,
-    resolve_meta_ratings_handler, resolve_meta_trailers_handler, resolve_streams_handler, resolve_subtitles_handler,
+    resolve_meta_ratings_handler, resolve_streams_handler, resolve_subtitles_handler,
     set_addon_api_key_handler, uninstall_addon_handler,
+    check_addon_updates_handler, check_single_addon_update_handler,
+    delete_addon_api_key_by_uid_handler, get_addon_by_uid_handler,
+    get_addon_health_by_uid_handler, set_addon_api_key_by_uid_handler,
+    uninstall_addon_by_uid_handler, update_addon_by_uid_handler,
+    update_addon_state_by_uid_handler, verify_addon_api_key_by_uid_handler,
     update_account_handler, update_addon_state_handler, update_engine_settings_handler,
     upsert_continue_watching_handler, verify_addon_api_key_handler,
 };
@@ -64,6 +69,36 @@ pub fn build_client_router(state: AppState) -> Router {
             post(custom_install_addon_handler),
         )
         .route(
+            "/api/v1/addons/check-updates",
+            post(check_addon_updates_handler),
+        )
+        .route(
+            "/api/v1/addons/item/{uid}",
+            get(get_addon_by_uid_handler)
+                .delete(uninstall_addon_by_uid_handler)
+                .patch(update_addon_state_by_uid_handler),
+        )
+        .route(
+            "/api/v1/addons/item/{uid}/health",
+            get(get_addon_health_by_uid_handler),
+        )
+        .route(
+            "/api/v1/addons/item/{uid}/api-key",
+            put(set_addon_api_key_by_uid_handler).delete(delete_addon_api_key_by_uid_handler),
+        )
+        .route(
+            "/api/v1/addons/item/{uid}/api-key/verify",
+            post(verify_addon_api_key_by_uid_handler),
+        )
+        .route(
+            "/api/v1/addons/item/{uid}/check-update",
+            post(check_single_addon_update_handler),
+        )
+        .route(
+            "/api/v1/addons/item/{uid}/update",
+            post(update_addon_by_uid_handler),
+        )
+        .route(
             "/api/v1/addons/{addon_type}",
             get(list_addons_by_type_handler).post(install_addon_handler),
         )
@@ -90,7 +125,6 @@ pub fn build_client_router(state: AppState) -> Router {
             "/api/v1/streams/{media_type}/{tmdb_id}",
             get(resolve_streams_handler),
         )
-        .route("/api/v1/meta/trailers", post(resolve_meta_trailers_handler))
         .route("/api/v1/meta/ratings", post(resolve_meta_ratings_handler))
         .route(
             "/api/v1/subtitles/{media_type}/{tmdb_id}",
@@ -104,6 +138,27 @@ pub fn build_client_router(state: AppState) -> Router {
         .route(
             "/api/v1/stream/proxy/{token}/{*subpath}",
             get(crate::server::internal::local_proxy::stream_proxy_subpath_handler),
+        )
+        // 6b. On-Demand YouTube Trailer Extraction & Zero-Copy Lazy HLS Remuxer
+        .route(
+            "/api/v1/trailer/resolve",
+            post(crate::youtube::handlers::resolve_trailers_handler),
+        )
+        .route(
+            "/api/v1/stream/youtube/{video_id}/master.m3u8",
+            get(crate::youtube::handlers::youtube_master_handler),
+        )
+        .route(
+            "/api/v1/stream/youtube/{video_id}/{variant}/index.m3u8",
+            get(crate::youtube::handlers::youtube_playlist_handler),
+        )
+        .route(
+            "/api/v1/stream/youtube/{video_id}/{variant}/init.mp4",
+            get(crate::youtube::handlers::youtube_init_handler),
+        )
+        .route(
+            "/api/v1/stream/youtube/{video_id}/{variant}/{file}",
+            get(crate::youtube::handlers::youtube_segment_handler),
         )
         // 7. On-Demand Torrent Streaming (Lazy BitTorrent Swarm Streaming)
         .route(
@@ -240,9 +295,7 @@ pub fn build_client_router(state: AppState) -> Router {
         // 13. Authentication & Account Management (Local & Cloud)
         .route(
             "/api/v1/account",
-            get(get_account_handler)
-                .patch(update_account_handler)
-                .delete(delete_account_handler),
+            get(get_account_handler).patch(update_account_handler),
         )
         .route(
             "/api/v1/auth/local",

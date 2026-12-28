@@ -123,8 +123,10 @@ impl HttpAddonManifest {
     pub fn parse(raw: &Value, policy: OutboundPolicy) -> Result<Self> {
         reject_signing_fields(raw)?;
 
-        let manifest: Self = serde_json::from_value(raw.clone())
-            .map_err(|e| AppError::Verification(format!("Invalid HTTP addon manifest: {e}")))?;
+        let manifest: Self = serde_json::from_value(raw.clone()).map_err(|e| {
+            tracing::warn!("[HttpManifest] Invalid manifest JSON: {e}");
+            AppError::Verification("Invalid HTTP addon manifest format.".to_string())
+        })?;
 
         manifest.validate(policy)?;
         Ok(manifest)

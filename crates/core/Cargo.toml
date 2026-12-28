@@ -20,6 +20,9 @@ r2d2 = "0.8"
 r2d2_sqlite = "0.25"
 
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip", "brotli", "charset"] }
+wreq = { version = "6.0.0-rc.29", features = ["json", "cookies", "gzip", "brotli", "deflate", "stream"] }
+wreq-util = "3.0.0-rc.14"
+regex = "1"
 futures-util = "0.3"
 
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
@@ -45,7 +48,6 @@ librqbit-core = { version = "9.0.1", default-features = false, features = ["sha1
 librqbit-dht = "9.0.1"
 librqbit-peer-protocol = "9.0.1"
 librqbit-utp = "0.7.0"
-lru = "0.12"
 parking_lot = "0.12"
 percent-encoding = "2.3"
 serde_bencode = "0.2"
@@ -58,7 +60,7 @@ rand = "0.8"
 bcrypt = "0.15"
 dashmap = "6"
 
-dad-local-core = { git = "https://github.com/delulu-org/dad-sdk-local.git", tag = "v0.2.1" }
+dad-local-core = { git = "https://github.com/delulu-org/dad-sdk-local.git", tag = "v2.0.0" }
 rquickjs = { version = "0.14.0", features = ["classes", "properties", "macro", "futures", "array-buffer", "parallel"] }
 scraper = "0.29.0"
 ego-tree = "0.11"
@@ -67,8 +69,6 @@ encoding_rs = "0.8"
 aes = "0.8"
 cbc = "0.1"
 md-5 = "0.10"
-m3u8-rs = "5"
-mp4 = "0.14"
 
 [target.'cfg(target_os = "android")'.dependencies]
 rquickjs = { version = "0.14.0", features = ["bindgen", "classes", "properties", "macro", "futures", "array-buffer", "parallel"] }

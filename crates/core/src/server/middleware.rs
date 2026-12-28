@@ -81,6 +81,7 @@ pub async fn security_guard_middleware(
 
     // 5. Capability-URL Media Stream Routes (Exempt from Bearer headers for video players)
     let is_media_capability_route = path.starts_with("/api/v1/stream/proxy/")
+        || path.starts_with("/api/v1/stream/youtube/")
         || path.starts_with("/api/v1/stream/torrent/")
         || path.starts_with("/stream/")
         || path == "/api/v1/ws";

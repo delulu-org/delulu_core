@@ -160,10 +160,17 @@ async fn test_stream_proxy_flow_and_hls_rewriting() {
     let router = build_client_router(state);
 
     let addon_record = InstalledAddonRecord {
+        uid: delulu_core::addons::compute_addon_uid(
+            AddonType::Http,
+            "org.delulu.proxystream",
+            Some("https://example.com/manifest.json"),
+        ),
         addon_id: "org.delulu.proxystream".to_string(),
         addon_type: AddonType::Http,
         name: "Proxy Stream Provider".to_string(),
         version: "1.0.0".to_string(),
+        available_version: None,
+        last_update_check_at: 0,
         base_url: Some("https://example.com".to_string()),
         installed_from: Some("https://example.com/manifest.json".to_string()),
         manifest_json: r#"{"id":"org.delulu.proxystream","capabilities":["stream"]}"#.to_string(),

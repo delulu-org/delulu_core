@@ -23,10 +23,13 @@ const SEEDED_BINARY: &str = "local-seeded";
 /// A local (native process) addon record, as an installer would have left it.
 fn local_addon(addon_id: &str) -> InstalledAddonRecord {
     InstalledAddonRecord {
+        uid: delulu_core::addons::compute_addon_uid(AddonType::Local, addon_id, None),
         addon_id: addon_id.to_string(),
         addon_type: AddonType::Local,
         name: addon_id.to_string(),
         version: "1.0.0".to_string(),
+        available_version: None,
+        last_update_check_at: 0,
         base_url: None,
         installed_from: None,
         manifest_json: "{}".to_string(),

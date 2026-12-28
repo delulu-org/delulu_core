@@ -62,10 +62,13 @@ async fn test_api_key_vault_and_repository_persistence() {
     let vault = ApiKeyVault::new([0x42; 32]).expect("vault init");
 
     let gated_record = InstalledAddonRecord {
+        uid: delulu_core::addons::compute_addon_uid(AddonType::Local, "dev.fearless.rosseta", None),
         addon_id: "dev.fearless.rosseta".to_string(),
         addon_type: AddonType::Local,
         name: "Rosseta".to_string(),
         version: "0.2.0".to_string(),
+        available_version: None,
+        last_update_check_at: 0,
         base_url: None,
         installed_from: None,
         manifest_json: r#"{"id":"dev.fearless.rosseta","api_key":{"required":true,"page_url":"https://example.com/keys"}}"#.to_string(),
@@ -180,10 +183,13 @@ async fn test_phase1_gap_f_vault_key_regeneration_flags_reenter() {
 
     // Store record in repo
     let record = InstalledAddonRecord {
+        uid: delulu_core::addons::compute_addon_uid(AddonType::Local, "test.addon.vault", None),
         addon_id: "test.addon.vault".to_string(),
         addon_type: AddonType::Local,
         name: "Test Vault Addon".to_string(),
         version: "1.0.0".to_string(),
+        available_version: None,
+        last_update_check_at: 0,
         base_url: None,
         installed_from: None,
         manifest_json: "{}".to_string(),
@@ -250,17 +256,22 @@ async fn test_over_http_an_unreadable_stored_key_is_reported_not_fatal() {
     // A key encrypted under a key this installation no longer has: the shape of
     // an addon that was configured before the master key changed.
     let conn = core.open_db();
+    let uid = delulu_core::addons::compute_addon_uid(
+        delulu_core::addons::AddonType::Local,
+        "test.vault.reenter",
+        None,
+    );
     conn.execute(
         r#"
         INSERT OR REPLACE INTO addon_states (
-            addon_id, addon_type, name, version, manifest_json, is_enabled, is_installed,
+            uid, addon_id, addon_type, name, version, manifest_json, is_enabled, is_installed,
             api_key_required, api_key_encrypted, installed_at, updated_at
         ) VALUES (
-            'test.vault.reenter', 'local', 'Vault Test Addon', '1.0.0', '{}', 1, 1,
+            ?1, 'test.vault.reenter', 'local', 'Vault Test Addon', '1.0.0', '{}', 1, 1,
             1, 'v1:deadbeefdeadbeefdeadbeefdeadbeef00000000000000000000000000000000', 100, 100
         );
         "#,
-        [],
+        [&uid],
     )
     .unwrap();
     drop(conn);

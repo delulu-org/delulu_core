@@ -60,7 +60,14 @@ fn build_record(
     let caps = manifest.capability_flags();
     let now = chrono::Utc::now().timestamp();
 
+    let uid = crate::addons::types::compute_addon_uid(
+        AddonType::Stremio,
+        &manifest.id,
+        Some(manifest_url),
+    );
+
     Ok(InstalledAddonRecord {
+        uid,
         addon_id: manifest.id.clone(),
         addon_type: AddonType::Stremio,
         name: manifest.name.clone(),
@@ -80,6 +87,8 @@ fn build_record(
         api_key_required: false,
         api_key_page_url: None,
         api_key_encrypted: None,
+        available_version: None,
+        last_update_check_at: 0,
         installed_at: now,
         updated_at: now,
     })

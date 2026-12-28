@@ -195,10 +195,13 @@ async fn test_on_demand_torrent_streaming_pipeline() {
     let router = build_client_router(state);
 
     let addon_record = InstalledAddonRecord {
+        uid: delulu_core::addons::compute_addon_uid(AddonType::Http, "org.delulu.torrentio", None),
         addon_id: "org.delulu.torrentio".to_string(),
         addon_type: AddonType::Http,
         name: "Torrentio".to_string(),
         version: "1.0.0".to_string(),
+        available_version: None,
+        last_update_check_at: 0,
         base_url: None,
         installed_from: None,
         manifest_json: "{}".to_string(),

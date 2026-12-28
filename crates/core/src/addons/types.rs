@@ -50,6 +50,23 @@ impl FromStr for AddonType {
     }
 }
 
+/// Derive a deterministic, collision-resistant 32-char hex UID from `(addon_type, addon_id, manifest_url)`.
+/// Hashing keeps sensitive manifest URL configs out of vault labels and disk paths.
+pub fn compute_addon_uid(
+    addon_type: AddonType,
+    addon_id: &str,
+    manifest_url: Option<&str>,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(addon_type.as_str().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(addon_id.trim().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(manifest_url.unwrap_or("").trim().as_bytes());
+    hex::encode(&hasher.finalize()[..16])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

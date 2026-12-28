@@ -130,11 +130,14 @@ impl JsAddonInstaller {
             )));
         }
 
-        // 4. Save the bundle to protected storage.
-        if let Err(e) = storage
-            .save_addon_js_bundle(&manifest.id, &bundle_bytes)
-            .await
-        {
+        let uid = crate::addons::types::compute_addon_uid(
+            AddonType::Js,
+            &manifest.id,
+            manifest_url.as_deref(),
+        );
+
+        // 4. Save the bundle to protected storage under UID.
+        if let Err(e) = storage.save_addon_js_bundle(&uid, &bundle_bytes).await {
             return Err(e);
         }
 
@@ -144,6 +147,7 @@ impl JsAddonInstaller {
         let now = chrono::Utc::now().timestamp();
 
         let record = InstalledAddonRecord {
+            uid: uid.clone(),
             addon_id: manifest.id.clone(),
             addon_type: AddonType::Js,
             name: manifest.name.clone(),
@@ -163,13 +167,15 @@ impl JsAddonInstaller {
             api_key_required: api_key_gate.required,
             api_key_page_url: api_key_gate.page_url,
             api_key_encrypted: None,
+            available_version: None,
+            last_update_check_at: 0,
             installed_at: now,
             updated_at: now,
         };
 
         // 6. Persist addon metadata into database. Roll back storage if upsert fails.
         if let Err(e) = addon_repo.upsert_addon(record.clone()).await {
-            let _ = storage.delete_addon_js_dir(&manifest.id).await;
+            let _ = storage.delete_addon_js_dir(&uid).await;
             return Err(e);
         }
 

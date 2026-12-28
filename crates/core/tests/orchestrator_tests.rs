@@ -240,10 +240,17 @@ async fn test_orchestrator_fires_addon_and_resolves_streams() {
 
     // 3. Install the mock HTTP addon into the repository
     let http_addon = InstalledAddonRecord {
+        uid: delulu_core::addons::compute_addon_uid(
+            AddonType::Http,
+            "org.delulu.mock_streams",
+            Some(&format!("http://127.0.0.1:{}/manifest.json", port)),
+        ),
         addon_id: "org.delulu.mock_streams".to_string(),
         addon_type: AddonType::Http,
         name: "Mock Streams Addon".to_string(),
         version: "1.0.0".to_string(),
+        available_version: None,
+        last_update_check_at: 0,
         base_url: Some(format!("http://127.0.0.1:{}", port)),
         installed_from: Some(format!("http://127.0.0.1:{}/manifest.json", port)),
         manifest_json: r#"{"id":"org.delulu.mock_streams","capabilities":["direct_stream","subtitles"]}"#
@@ -472,10 +479,13 @@ async fn test_api_key_verification_probe_and_orchestrator_authorization_gate() {
 
     // 3. Install the gated HTTP addon without key initially
     let gated_addon = InstalledAddonRecord {
+        uid: delulu_core::addons::compute_addon_uid(AddonType::Http, "org.delulu.gated_subs", None),
         addon_id: "org.delulu.gated_subs".to_string(),
         addon_type: AddonType::Http,
         name: "Gated Subtitles Addon".to_string(),
         version: "1.0.0".to_string(),
+        available_version: None,
+        last_update_check_at: 0,
         base_url: Some(format!("http://127.0.0.1:{}", port)),
         installed_from: None,
         manifest_json: r#"{"id":"org.delulu.gated_subs","capabilities":["subtitle"]}"#.to_string(),
@@ -662,10 +672,17 @@ async fn install_http_addon(
         caps.push("subtitles".to_string());
     }
     let record = InstalledAddonRecord {
+        uid: delulu_core::addons::compute_addon_uid(
+            AddonType::Http,
+            id,
+            Some(&format!("http://127.0.0.1:{port}/manifest.json")),
+        ),
         addon_id: id.to_string(),
         addon_type: AddonType::Http,
         name: name.to_string(),
         version: "1.0.0".to_string(),
+        available_version: None,
+        last_update_check_at: 0,
         base_url: Some(format!("http://127.0.0.1:{port}")),
         installed_from: Some(format!("http://127.0.0.1:{port}/manifest.json")),
         manifest_json: json!({ "id": id, "capabilities": caps }).to_string(),
@@ -1099,10 +1116,17 @@ async fn install_http_meta_addon(
     port: u16,
 ) {
     let record = InstalledAddonRecord {
+        uid: delulu_core::addons::compute_addon_uid(
+            AddonType::Http,
+            id,
+            Some(&format!("http://127.0.0.1:{port}/manifest.json")),
+        ),
         addon_id: id.to_string(),
         addon_type: AddonType::Http,
         name: name.to_string(),
         version: "1.0.0".to_string(),
+        available_version: None,
+        last_update_check_at: 0,
         base_url: Some(format!("http://127.0.0.1:{port}")),
         installed_from: Some(format!("http://127.0.0.1:{port}/manifest.json")),
         manifest_json: json!({ "id": id, "capabilities": ["meta"] }).to_string(),
@@ -1152,19 +1176,12 @@ async fn test_meta_batch_concurrency_dedupe_cap_and_early_cutoff() {
                             tokio::time::timeout(Duration::from_secs(2), barrier.wait())
                                 .await
                                 .expect("701 and 702 must run concurrently");
-                            // Includes duplicates and >5 URLs to test dedupe + cap of 5.
                             axum::Json(json!({
                                 "imdb_id": "tt0701",
                                 "overall_imdb_rating": 8.1,
-                                "trailers": [
-                                    "https://t.example/1",
-                                    "https://t.example/1",
-                                    "https://t.example/2",
-                                    "https://t.example/3",
-                                    "https://t.example/4",
-                                    "https://t.example/5",
-                                    "https://t.example/6"
-                                ]
+                                "tomatometer": { "score": 79, "state": "certified_fresh" },
+                                "popcornmeter": { "score": 96, "state": "verified_hot" },
+                                "metacritic_score": 67
                             }))
                         }
                         702 => {
@@ -1173,8 +1190,7 @@ async fn test_meta_batch_concurrency_dedupe_cap_and_early_cutoff() {
                                 .expect("701 and 702 must run concurrently");
                             axum::Json(json!({
                                 "imdb_id": "tt0702",
-                                "overall_imdb_rating": 7.5,
-                                "trailers": ["https://t.example/702"]
+                                "overall_imdb_rating": 7.5
                             }))
                         }
                         704 => {
@@ -1182,7 +1198,7 @@ async fn test_meta_batch_concurrency_dedupe_cap_and_early_cutoff() {
                             axum::Json(json!({
                                 "imdb_id": "tt0704",
                                 "overall_imdb_rating": 8.4,
-                                "trailers": ["https://t.example/704"]
+                                "tomatometer": { "score": 88, "state": "fresh" }
                             }))
                         }
                         _ => axum::Json(json!({})),
@@ -1198,7 +1214,7 @@ async fn test_meta_batch_concurrency_dedupe_cap_and_early_cutoff() {
                         return axum::Json(json!({
                             "imdb_id": "tt0703",
                             "overall_imdb_rating": 9.0,
-                            "trailers": ["https://t.example/703"]
+                            "episode_imdb_ratings": { "1": 9.2 }
                         }));
                     }
                     if id == 705 {
@@ -1225,7 +1241,7 @@ async fn test_meta_batch_concurrency_dedupe_cap_and_early_cutoff() {
                     }
                     tokio::time::sleep(Duration::from_secs(10)).await;
                     axum::Json(json!({
-                        "trailers": ["https://slow.example/late"]
+                        "overall_imdb_rating": 1.0
                     }))
                 }
             }),
@@ -1253,12 +1269,12 @@ async fn test_meta_batch_concurrency_dedupe_cap_and_early_cutoff() {
     let router = build_client_router(state);
     let session = provision_profile_session_over_router(&router, &test_bearer()).await;
 
-    // 1. Concurrent batch + duplicate item dedupe + 5-trailer cap + early cutoff over slow addon
+    // 1. Concurrent batch + duplicate item dedupe + early cutoff over slow addon
     let started = std::time::Instant::now();
     let (status, body) = send_json_with_session(
         &router,
         "POST",
-        "/api/v1/meta/trailers",
+        "/api/v1/meta/ratings",
         &test_bearer(),
         &session,
         Some(json!({
@@ -1282,36 +1298,16 @@ async fn test_meta_batch_concurrency_dedupe_cap_and_early_cutoff() {
     let results = body["results"].as_array().unwrap();
     assert_eq!(results[0]["tmdb_id"], 701);
     assert_eq!(results[2]["tmdb_id"], 701);
-    assert_eq!(
-        results[0]["trailers"],
-        json!([
-            "https://t.example/1",
-            "https://t.example/2",
-            "https://t.example/3",
-            "https://t.example/4",
-            "https://t.example/5"
-        ])
-    );
-    assert_eq!(results[0]["trailers"], results[2]["trailers"]);
-    assert_eq!(results[1]["trailers"], json!(["https://t.example/702"]));
-    assert_eq!(results[3]["trailers"], json!(["https://t.example/703"]));
+    assert_eq!(results[0]["overall_imdb_rating"], 8.1);
+    assert_eq!(results[0]["tomatometer"], json!({ "score": 79, "state": "certified_fresh" }));
+    assert_eq!(results[0]["popcornmeter"], json!({ "score": 96, "state": "verified_hot" }));
+    assert_eq!(results[0]["metacritic_score"], 67);
+    assert_eq!(results[0], results[2]);
+    assert_eq!(results[1]["overall_imdb_rating"], 7.5);
+    assert_eq!(results[3]["overall_imdb_rating"], 9.0);
 
-    // 2. Hybrid cutoff on 704: 1 trailer + core ratings cuts off slow addon AND preheats ratings cache
+    // 2. Cache hit check on 704: first call fetches, second hits SQLite cache
     let started_704 = std::time::Instant::now();
-    let (status_704, body_704) = send_json_with_session(
-        &router,
-        "POST",
-        "/api/v1/meta/trailers",
-        &test_bearer(),
-        &session,
-        Some(json!({ "items": [{ "media_type": "movie", "tmdb_id": 704 }] })),
-    )
-    .await;
-    assert_eq!(status_704, StatusCode::OK);
-    assert!(started_704.elapsed() < Duration::from_secs(2));
-    assert_eq!(body_704["results"][0]["trailers"], json!(["https://t.example/704"]));
-    let slow_before = slow_hits_704.load(Ordering::SeqCst);
-
     let (rat_status, rat_body) = send_json_with_session(
         &router,
         "POST",
@@ -1322,9 +1318,24 @@ async fn test_meta_batch_concurrency_dedupe_cap_and_early_cutoff() {
     )
     .await;
     assert_eq!(rat_status, StatusCode::OK);
+    assert!(started_704.elapsed() < Duration::from_secs(2));
     assert_eq!(rat_body["results"][0]["imdb_id"], "tt0704");
     assert_eq!(rat_body["results"][0]["overall_imdb_rating"], 8.4);
-    assert_eq!(fast_hits_704.load(Ordering::SeqCst), 1, "ratings must hit preheated cache");
+    assert_eq!(rat_body["results"][0]["tomatometer"], json!({ "score": 88, "state": "fresh" }));
+    let slow_before = slow_hits_704.load(Ordering::SeqCst);
+
+    let (rat_status2, rat_body2) = send_json_with_session(
+        &router,
+        "POST",
+        "/api/v1/meta/ratings",
+        &test_bearer(),
+        &session,
+        Some(json!({ "items": [{ "media_type": "movie", "tmdb_id": 704 }] })),
+    )
+    .await;
+    assert_eq!(rat_status2, StatusCode::OK);
+    assert_eq!(rat_body2["results"][0]["tomatometer"], json!({ "score": 88, "state": "fresh" }));
+    assert_eq!(fast_hits_704.load(Ordering::SeqCst), 1, "ratings must hit cache");
     assert_eq!(slow_hits_704.load(Ordering::SeqCst), slow_before);
 
     // 3. Ratings endpoint early cutoff for TV season (requires imdb_id + overall + episode ratings)
@@ -1477,10 +1488,13 @@ async fn test_global_local_semaphore_caps_at_five_and_releases_permits() {
         state
             .addon_repo
             .upsert_addon(InstalledAddonRecord {
+                uid: delulu_core::addons::compute_addon_uid(AddonType::Local, &addon_id, None),
                 addon_id,
                 addon_type: AddonType::Local,
                 name: format!("Local Cap {idx}"),
                 version: "1.0.0".to_string(),
+                available_version: None,
+                last_update_check_at: 0,
                 base_url: None,
                 installed_from: None,
                 manifest_json: "{}".to_string(),

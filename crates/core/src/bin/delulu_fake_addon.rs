@@ -80,7 +80,9 @@ fn respond(request: &Value) -> Value {
         "getMeta" => json!({
             "imdb_id": format!("tt{:07}", tmdb_id(&params)),
             "overall_imdb_rating": 8.8,
-            "trailers": ["https://example.com/trailer.mp4"],
+            "tomatometer": { "score": 82, "state": "certified_fresh" },
+            "popcornmeter": { "score": 91, "state": "verified_hot" },
+            "metacritic_score": 74,
         }),
         "getStreams" => json!([{
             "type": "direct",

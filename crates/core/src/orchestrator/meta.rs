@@ -6,22 +6,17 @@ use std::sync::Arc;
 
 use crate::addons::query::{authorize, query_meta};
 use crate::database::file_storage::FileStorageManager;
-use crate::database::sqlite::traits::{AddonRepository, MetaRepository};
+use crate::database::sqlite::traits::{AddonRepository, MetaRepository, TitleMetaRecord};
 use crate::error::Result;
 use crate::net::OutboundPolicy;
 use crate::orchestrator::cache::DEFAULT_CACHE_TTL_SECS;
 use crate::orchestrator::capable_addons;
 use crate::orchestrator::models::AddonFailure;
-use crate::orchestrator::trailer_guard::filter_and_upgrade_trailers;
 use crate::security::ApiKeyVault;
-use dad_local_core::{DadRequest, MediaType};
-
-/// Maximum unique trailer URLs retained per title/season.
-pub const MAX_TRAILERS_PER_ITEM: usize = 5;
+use dad_local_core::{DadRequest, MediaType, MetaResponse, PopcornmeterRating, TomatometerRating};
 
 #[derive(Debug, Clone, Copy)]
 enum MetaGoal {
-    Trailers,
     Ratings { season: Option<u32> },
     All,
 }
@@ -31,17 +26,10 @@ pub struct RawMetaResult {
     pub imdb_id: Option<String>,
     pub overall_imdb_rating: Option<f64>,
     pub episode_imdb_ratings: Option<BTreeMap<u32, f64>>,
-    pub trailers: Vec<String>,
+    pub tomatometer: Option<TomatometerRating>,
+    pub popcornmeter: Option<PopcornmeterRating>,
+    pub metacritic_score: Option<u8>,
     pub failures: Vec<AddonFailure>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct TrailerItemResult {
-    pub media_type: MediaType,
-    pub tmdb_id: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub s: Option<u32>,
-    pub trailers: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -56,35 +44,55 @@ pub struct RatingItemResult {
     pub overall_imdb_rating: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub episode_imdb_ratings: Option<BTreeMap<u32, f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tomatometer: Option<TomatometerRating>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub popcornmeter: Option<PopcornmeterRating>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metacritic_score: Option<u8>,
 }
 
 impl RawMetaResult {
     fn satisfies(&self, goal: MetaGoal) -> bool {
-        let has_core_ratings = self.imdb_id.is_some() && self.overall_imdb_rating.is_some();
+        let has_all_title_metrics = self.imdb_id.is_some()
+            && self.overall_imdb_rating.is_some()
+            && self.tomatometer.is_some()
+            && self.popcornmeter.is_some()
+            && self.metacritic_score.is_some();
         match goal {
-            // Hybrid cutoff: stop waiting once the trailer cap is reached or at least one
-            // trailer arrives together with core ratings (preserving cross-cache preheat).
-            MetaGoal::Trailers => {
-                self.trailers.len() >= MAX_TRAILERS_PER_ITEM
-                    || (!self.trailers.is_empty() && has_core_ratings)
-            }
-            MetaGoal::Ratings { season: None } => has_core_ratings,
-            MetaGoal::Ratings { season: Some(_) } => {
-                has_core_ratings
-                    && self
-                        .episode_imdb_ratings
-                        .as_ref()
-                        .is_some_and(|eps| !eps.is_empty())
-            }
-            MetaGoal::All => {
-                self.trailers.len() >= MAX_TRAILERS_PER_ITEM
-                    && has_core_ratings
+            MetaGoal::Ratings { season: None } => has_all_title_metrics,
+            MetaGoal::Ratings { season: Some(_) } | MetaGoal::All => {
+                has_all_title_metrics
                     && self
                         .episode_imdb_ratings
                         .as_ref()
                         .is_some_and(|eps| !eps.is_empty())
             }
         }
+    }
+}
+
+fn merge_meta_response(raw: &mut RawMetaResult, meta: MetaResponse) {
+    if raw.imdb_id.is_none() && meta.imdb_id.is_some() {
+        raw.imdb_id = meta.imdb_id;
+    }
+    if raw.overall_imdb_rating.is_none() && meta.overall_imdb_rating.is_some() {
+        raw.overall_imdb_rating = meta.overall_imdb_rating;
+    }
+    if let Some(ep_map) = meta.episode_imdb_ratings {
+        let current_map = raw.episode_imdb_ratings.get_or_insert_with(BTreeMap::new);
+        for (ep_num, rating) in ep_map {
+            current_map.entry(ep_num).or_insert(rating);
+        }
+    }
+    if raw.tomatometer.is_none() && meta.tomatometer.is_some() {
+        raw.tomatometer = meta.tomatometer;
+    }
+    if raw.popcornmeter.is_none() && meta.popcornmeter.is_some() {
+        raw.popcornmeter = meta.popcornmeter;
+    }
+    if raw.metacritic_score.is_none() && meta.metacritic_score.is_some() {
+        raw.metacritic_score = meta.metacritic_score;
     }
 }
 
@@ -155,31 +163,7 @@ impl MetaEnricher {
         while let Some((addon, res)) = futures.next().await {
             match res {
                 Ok(meta) => {
-                    if raw.imdb_id.is_none() && meta.imdb_id.is_some() {
-                        raw.imdb_id = meta.imdb_id;
-                    }
-                    if raw.overall_imdb_rating.is_none() && meta.overall_imdb_rating.is_some() {
-                        raw.overall_imdb_rating = meta.overall_imdb_rating;
-                    }
-                    if let Some(ep_map) = meta.episode_imdb_ratings {
-                        let current_map = raw.episode_imdb_ratings.get_or_insert_with(BTreeMap::new);
-                        for (ep_num, rating) in ep_map {
-                            current_map.entry(ep_num).or_insert(rating);
-                        }
-                    }
-                    if let Some(t_list) = meta.trailers {
-                        for t in t_list {
-                            if raw.trailers.len() >= MAX_TRAILERS_PER_ITEM {
-                                break;
-                            }
-                            let trimmed = t.trim();
-                            if !trimmed.is_empty()
-                                && !raw.trailers.iter().any(|existing| existing == trimmed)
-                            {
-                                raw.trailers.push(trimmed.to_string());
-                            }
-                        }
-                    }
+                    merge_meta_response(&mut raw, meta);
 
                     if raw.satisfies(goal) {
                         break;
@@ -200,13 +184,6 @@ impl MetaEnricher {
         // and releases any held semaphore permits.
         drop(futures);
 
-        // Quality Guard: Filter out MKV, upgrade HLS master playlists to direct 1080p+ streams,
-        // and verify MP4 containers >= 1080p before saving to DB and returning to clients.
-        if !raw.trailers.is_empty() {
-            let client = reqwest::Client::new();
-            raw.trailers = filter_and_upgrade_trailers(&client, raw.trailers).await;
-        }
-
         Ok(raw)
     }
 
@@ -220,39 +197,29 @@ impl MetaEnricher {
     ) {
         let mtype_str = media_type_str(media_type);
 
-        // 1. Save title meta (imdb_id and overall_rating)
-        if raw.imdb_id.is_some() || raw.overall_imdb_rating.is_some() {
+        // 1. Save title meta (IMDb, Rotten Tomatoes, Metacritic)
+        if raw.imdb_id.is_some()
+            || raw.overall_imdb_rating.is_some()
+            || raw.tomatometer.is_some()
+            || raw.popcornmeter.is_some()
+            || raw.metacritic_score.is_some()
+        {
+            let title_meta = TitleMetaRecord {
+                imdb_id: raw.imdb_id.clone(),
+                overall_imdb_rating: raw.overall_imdb_rating,
+                tomatometer: raw.tomatometer,
+                popcornmeter: raw.popcornmeter,
+                metacritic_score: raw.metacritic_score,
+            };
             if let Err(e) = meta_repo
-                .save_title_meta(
-                    mtype_str,
-                    tmdb_id,
-                    raw.imdb_id.as_deref(),
-                    raw.overall_imdb_rating,
-                    DEFAULT_CACHE_TTL_SECS,
-                )
+                .save_title_meta(mtype_str, tmdb_id, &title_meta, DEFAULT_CACHE_TTL_SECS)
                 .await
             {
                 tracing::warn!("[MetaEnricher] Failed to preheat title meta: {e}");
             }
         }
 
-        // 2. Save trailers: season_number = season.unwrap_or(0). Title trailer (0) vs Season trailer (1..N) strictly distinct!
-        if !raw.trailers.is_empty() {
-            if let Err(e) = meta_repo
-                .save_trailers(
-                    mtype_str,
-                    tmdb_id,
-                    season,
-                    &raw.trailers,
-                    DEFAULT_CACHE_TTL_SECS,
-                )
-                .await
-            {
-                tracing::warn!("[MetaEnricher] Failed to preheat trailers: {e}");
-            }
-        }
-
-        // 3. Save episode ratings for TV season
+        // 2. Save episode ratings for TV season
         if let (Some(s), Some(ref ratings)) = (season, &raw.episode_imdb_ratings) {
             if !ratings.is_empty() {
                 if let Err(e) = meta_repo
@@ -303,59 +270,6 @@ impl MetaEnricher {
             .collect())
     }
 
-    /// Resolve trailers concurrently for a batch of requests
-    pub async fn resolve_trailers(
-        meta_repo: &Arc<dyn MetaRepository>,
-        addon_repo: &Arc<dyn AddonRepository>,
-        vault: &Arc<ApiKeyVault>,
-        storage: &FileStorageManager,
-        outbound: OutboundPolicy,
-        items: Vec<(MediaType, u32, Option<u32>)>,
-    ) -> Result<Vec<TrailerItemResult>> {
-        Self::resolve_batch_concurrently(items, |media_type, tmdb_id, season| async move {
-            let mtype_str = media_type_str(media_type);
-
-            if let Ok(Some(cached_trailers)) =
-                meta_repo.get_cached_trailers(mtype_str, tmdb_id, season).await
-            {
-                return Ok(TrailerItemResult {
-                    media_type,
-                    tmdb_id,
-                    s: season,
-                    trailers: cached_trailers,
-                });
-            }
-
-            let req = DadRequest {
-                tmdb_id,
-                media_type,
-                s: season,
-                e: None,
-                auth: None,
-            };
-
-            let raw = Self::fetch_raw_for_goal(
-                addon_repo,
-                vault,
-                storage,
-                outbound,
-                &req,
-                MetaGoal::Trailers,
-            )
-            .await?;
-
-            Self::ingest_and_preheat(meta_repo, media_type, tmdb_id, season, &raw).await;
-
-            Ok(TrailerItemResult {
-                media_type,
-                tmdb_id,
-                s: season,
-                trailers: raw.trailers,
-            })
-        })
-        .await
-    }
-
     /// Resolve ratings concurrently for a batch of requests
     pub async fn resolve_ratings(
         meta_repo: &Arc<dyn MetaRepository>,
@@ -388,14 +302,17 @@ impl MetaEnricher {
             };
 
             if is_hit {
-                let (imdb_id, overall_imdb_rating) = cached_title_meta.unwrap();
+                let title_meta = cached_title_meta.unwrap();
                 return Ok(RatingItemResult {
                     media_type,
                     tmdb_id,
                     s: season,
-                    imdb_id,
-                    overall_imdb_rating,
+                    imdb_id: title_meta.imdb_id,
+                    overall_imdb_rating: title_meta.overall_imdb_rating,
                     episode_imdb_ratings: cached_ep_ratings,
+                    tomatometer: title_meta.tomatometer,
+                    popcornmeter: title_meta.popcornmeter,
+                    metacritic_score: title_meta.metacritic_score,
                 });
             }
 
@@ -426,8 +343,101 @@ impl MetaEnricher {
                 imdb_id: raw.imdb_id,
                 overall_imdb_rating: raw.overall_imdb_rating,
                 episode_imdb_ratings: raw.episode_imdb_ratings,
+                tomatometer: raw.tomatometer,
+                popcornmeter: raw.popcornmeter,
+                metacritic_score: raw.metacritic_score,
             })
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dad_local_core::{PopcornmeterState, TomatometerState};
+
+    #[test]
+    fn satisfies_requires_all_title_metrics_before_early_break() {
+        let mut raw = RawMetaResult {
+            imdb_id: Some("tt1234567".to_string()),
+            overall_imdb_rating: Some(8.4),
+            ..Default::default()
+        };
+
+        // IMDb alone must NOT trigger early break when RT/Metacritic are still missing
+        assert!(!raw.satisfies(MetaGoal::Ratings { season: None }));
+
+        raw.tomatometer = Some(TomatometerRating {
+            score: 91,
+            state: TomatometerState::CertifiedFresh,
+        });
+        assert!(!raw.satisfies(MetaGoal::Ratings { season: None }));
+
+        raw.popcornmeter = Some(PopcornmeterRating {
+            score: 88,
+            state: PopcornmeterState::VerifiedHot,
+        });
+        assert!(!raw.satisfies(MetaGoal::Ratings { season: None }));
+
+        raw.metacritic_score = Some(82);
+        assert!(raw.satisfies(MetaGoal::Ratings { season: None }));
+
+        // Season / All goals still require non-empty episode ratings
+        assert!(!raw.satisfies(MetaGoal::Ratings { season: Some(1) }));
+        assert!(!raw.satisfies(MetaGoal::All));
+
+        raw.episode_imdb_ratings = Some(BTreeMap::from([(1, 8.7)]));
+        assert!(raw.satisfies(MetaGoal::Ratings { season: Some(1) }));
+        assert!(raw.satisfies(MetaGoal::All));
+    }
+
+    #[test]
+    fn merge_meta_response_combines_partial_addons_without_overwriting() {
+        let mut raw = RawMetaResult::default();
+
+        // Addon 1: IMDb + episode 1
+        merge_meta_response(
+            &mut raw,
+            MetaResponse {
+                imdb_id: Some("tt111".to_string()),
+                overall_imdb_rating: Some(8.1),
+                episode_imdb_ratings: Some(BTreeMap::from([(1, 8.5)])),
+                tomatometer: None,
+                popcornmeter: None,
+                metacritic_score: None,
+            },
+        );
+        assert!(!raw.satisfies(MetaGoal::Ratings { season: Some(1) }));
+
+        // Addon 2: RT + Metacritic + overlapping episode 1 + new episode 2
+        merge_meta_response(
+            &mut raw,
+            MetaResponse {
+                imdb_id: Some("tt222".to_string()),
+                overall_imdb_rating: Some(7.0),
+                episode_imdb_ratings: Some(BTreeMap::from([(1, 7.2), (2, 8.9)])),
+                tomatometer: Some(TomatometerRating {
+                    score: 94,
+                    state: TomatometerState::Fresh,
+                }),
+                popcornmeter: Some(PopcornmeterRating {
+                    score: 90,
+                    state: PopcornmeterState::VerifiedHot,
+                }),
+                metacritic_score: Some(85),
+            },
+        );
+
+        assert!(raw.satisfies(MetaGoal::Ratings { season: Some(1) }));
+        assert_eq!(raw.imdb_id.as_deref(), Some("tt111"));
+        assert_eq!(raw.overall_imdb_rating, Some(8.1));
+        assert_eq!(raw.tomatometer.as_ref().map(|r| r.score), Some(94));
+        assert_eq!(raw.popcornmeter.as_ref().map(|r| r.score), Some(90));
+        assert_eq!(raw.metacritic_score, Some(85));
+        assert_eq!(
+            raw.episode_imdb_ratings,
+            Some(BTreeMap::from([(1, 8.5), (2, 8.9)]))
+        );
     }
 }

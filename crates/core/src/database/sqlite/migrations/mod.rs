@@ -109,8 +109,30 @@ pub fn run_migrations(conn: &mut rusqlite::Connection) -> Result<()> {
     let _ = conn.execute("UPDATE profiles SET preferred_audio_lang = 'original' WHERE preferred_audio_lang IS NULL OR preferred_audio_lang = '';", []);
     let _ = conn.execute("UPDATE profiles SET preferred_sub_lang = 'eng' WHERE preferred_sub_lang IS NULL OR preferred_sub_lang = '';", []);
     let _ = conn.execute(
-        "CREATE TABLE IF NOT EXISTS catalog_sources (url TEXT PRIMARY KEY, added_at INTEGER NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS catalog_sources (url TEXT PRIMARY KEY, added_at INTEGER NOT NULL, last_synced_at INTEGER NOT NULL DEFAULT 0);",
         [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE catalog_sources ADD COLUMN last_synced_at INTEGER NOT NULL DEFAULT 0;",
+        [],
+    );
+    let _ = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS catalog_items (
+            catalog_url TEXT NOT NULL REFERENCES catalog_sources(url) ON DELETE CASCADE,
+            uid TEXT NOT NULL,
+            addon_id TEXT NOT NULL,
+            addon_type TEXT NOT NULL,
+            name TEXT NOT NULL,
+            version TEXT NOT NULL,
+            description TEXT,
+            publisher TEXT,
+            manifest_url TEXT NOT NULL,
+            logo TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (catalog_url, uid)
+        );
+        CREATE INDEX IF NOT EXISTS idx_catalog_items_type ON catalog_items(addon_type);
+        CREATE INDEX IF NOT EXISTS idx_catalog_items_uid ON catalog_items(uid);",
     );
 
     conn.execute_batch("PRAGMA foreign_keys = ON;")

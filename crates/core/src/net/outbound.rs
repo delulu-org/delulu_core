@@ -174,29 +174,25 @@ fn validate_url_sync(
     // 1. Scheme check: only http and https allowed
     let scheme = url.scheme();
     if scheme != "http" && scheme != "https" {
-        return Err(AppError::Validation(format!(
-            "Disallowed URL scheme '{}'. Only 'http' and 'https' are supported.",
-            scheme
-        )));
+        return Err(AppError::Validation(
+            "Only http:// and https:// URLs are supported.".to_string(),
+        ));
     }
 
     if require_https && scheme != "https" && !policy.allow_private {
-        return Err(AppError::Validation(format!(
-            "HTTPS is strictly required for this outbound request (received '{}').",
-            url
-        )));
+        return Err(AppError::Validation("HTTPS is required for this URL.".to_string()));
     }
 
     // 2. Userinfo check: no credentials allowed in URL
     if !url.username().is_empty() || url.password().is_some() {
         return Err(AppError::Validation(
-            "URLs containing userinfo (username/password) are strictly prohibited.".to_string(),
+            "URLs containing embedded credentials are not allowed.".to_string(),
         ));
     }
 
     // 3. Host presence check
     let host_str = url.host_str().ok_or_else(|| {
-        AppError::Validation(format!("URL '{}' does not contain a valid host.", url))
+        AppError::Validation("URL does not contain a valid host.".to_string())
     })?;
 
     let port = url
@@ -208,25 +204,29 @@ fn validate_url_sync(
     // 4. IP resolution and filtering
     let resolved_ip = if let Ok(ip) = host_str.parse::<IpAddr>() {
         if !allow_private && is_restricted_ip(ip) {
-            return Err(AppError::Validation(format!(
-                "Outbound connection to restricted IP '{}' is blocked.",
-                ip
-            )));
+            tracing::warn!("[Outbound] Blocked restricted IP '{ip}'");
+            return Err(AppError::Validation(
+                "Blocked unsafe or private network URL.".to_string(),
+            ));
         }
         ip
     } else {
         use std::net::ToSocketAddrs;
         let addrs = (host_str, port).to_socket_addrs().map_err(|e| {
-            AppError::Validation(format!("Failed to resolve host '{host_str}': {e}"))
+            tracing::warn!("[Outbound] DNS resolution failed for '{host_str}': {e}");
+            AppError::Validation(format!(
+                "Could not reach '{host_str}' — check the URL spelling or your internet connection."
+            ))
         })?;
 
         let mut first_valid_ip = None;
         for addr in addrs {
             let ip = addr.ip();
             if !allow_private && is_restricted_ip(ip) {
-                return Err(AppError::Validation(format!(
-                    "Resolved host '{host_str}' points to restricted IP '{ip}', which is blocked.",
-                )));
+                tracing::warn!("[Outbound] Blocked resolved private IP '{ip}' for host '{host_str}'");
+                return Err(AppError::Validation(
+                    "Blocked unsafe or private network URL.".to_string(),
+                ));
             }
             if first_valid_ip.is_none() {
                 first_valid_ip = Some(ip);
@@ -234,7 +234,9 @@ fn validate_url_sync(
         }
 
         first_valid_ip.ok_or_else(|| {
-            AppError::Validation(format!("Host '{host_str}' resolved to zero IP addresses."))
+            AppError::Validation(format!(
+                "Could not reach '{host_str}' — domain returned no IP addresses."
+            ))
         })?
     };
 
@@ -252,8 +254,10 @@ pub async fn validate_url(
     require_https: bool,
     policy: OutboundPolicy,
 ) -> Result<ValidatedUrl> {
-    let parsed = Url::parse(url_str)
-        .map_err(|e| AppError::Validation(format!("Invalid URL '{url_str}': {e}")))?;
+    let parsed = Url::parse(url_str).map_err(|e| {
+        tracing::warn!("[Outbound] Invalid URL '{url_str}': {e}");
+        AppError::Validation("Invalid URL — please enter a valid http:// or https:// address.".to_string())
+    })?;
 
     tokio::task::spawn_blocking(move || validate_url_sync(&parsed, require_https, policy))
         .await
@@ -351,13 +355,12 @@ fn build_safe_client_for_target_with_https(
 
 /// Safely fetches manifest text from a URL with strict HTTPS requirement and 256 KB max size.
 pub async fn safe_fetch_manifest(manifest_url: &str, policy: OutboundPolicy) -> Result<String> {
-    let parsed = Url::parse(manifest_url)
-        .map_err(|e| AppError::Validation(format!("Invalid manifest URL '{manifest_url}': {e}")))?;
+    let parsed = Url::parse(manifest_url).map_err(|e| {
+        tracing::warn!("[Outbound] Invalid manifest URL '{manifest_url}': {e}");
+        AppError::Validation("Invalid URL — please enter a valid http:// or https:// address.".to_string())
+    })?;
     if parsed.scheme() != "https" && !policy.allow_private {
-        return Err(AppError::Validation(format!(
-            "HTTPS is strictly required for this outbound request (received '{}').",
-            manifest_url
-        )));
+        return Err(AppError::Validation("HTTPS is required for this URL.".to_string()));
     }
 
     let validated = validate_url(manifest_url, true, policy).await?;
@@ -378,16 +381,17 @@ pub async fn safe_fetch_manifest(manifest_url: &str, policy: OutboundPolicy) -> 
     while let Some(chunk_res) = stream.next().await {
         let chunk = chunk_res.map_err(AppError::Http)?;
         if body_bytes.len() + chunk.len() > MAX_MANIFEST_BYTES {
-            return Err(AppError::Validation(format!(
-                "Manifest exceeds maximum allowed size of {} bytes",
-                MAX_MANIFEST_BYTES
-            )));
+            return Err(AppError::Validation(
+                "Manifest exceeds maximum allowed size.".to_string(),
+            ));
         }
         body_bytes.extend_from_slice(&chunk);
     }
 
-    String::from_utf8(body_bytes)
-        .map_err(|e| AppError::Validation(format!("Manifest payload is not valid UTF-8: {e}")))
+    String::from_utf8(body_bytes).map_err(|e| {
+        tracing::warn!("[Outbound] Manifest is not valid UTF-8: {e}");
+        AppError::Validation("Manifest payload is not valid UTF-8.".to_string())
+    })
 }
 
 /// Safely downloads an addon binary with strict HTTPS requirement and the policy's max size.
@@ -420,10 +424,9 @@ pub async fn safe_download_binary(download_url: &str, policy: OutboundPolicy) ->
     while let Some(chunk_res) = stream.next().await {
         let chunk = chunk_res.map_err(AppError::Http)?;
         if binary_bytes.len() + chunk.len() > max_bytes {
-            return Err(AppError::Validation(format!(
-                "Addon binary exceeds maximum allowed download size of {} bytes",
-                max_bytes
-            )));
+            return Err(AppError::Validation(
+                "Addon binary exceeds maximum allowed download size.".to_string(),
+            ));
         }
         binary_bytes.extend_from_slice(&chunk);
     }
@@ -455,16 +458,17 @@ pub async fn safe_fetch_playlist(
     while let Some(chunk_res) = stream.next().await {
         let chunk = chunk_res.map_err(AppError::Http)?;
         if body_bytes.len() + chunk.len() > MAX_PLAYLIST_BYTES {
-            return Err(AppError::Validation(format!(
-                "Playlist response exceeds maximum allowed size of {} bytes",
-                MAX_PLAYLIST_BYTES
-            )));
+            return Err(AppError::Validation(
+                "Playlist response exceeds maximum allowed size.".to_string(),
+            ));
         }
         body_bytes.extend_from_slice(&chunk);
     }
 
-    let text = String::from_utf8(body_bytes)
-        .map_err(|e| AppError::Validation(format!("Playlist payload is not valid UTF-8: {e}")))?;
+    let text = String::from_utf8(body_bytes).map_err(|e| {
+        tracing::warn!("[Outbound] Playlist is not valid UTF-8: {e}");
+        AppError::Validation("Playlist payload is not valid UTF-8.".to_string())
+    })?;
 
     Ok((status, resp_headers, text))
 }

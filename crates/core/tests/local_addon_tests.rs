@@ -39,10 +39,13 @@ async fn install_fixture_addon(state: &AppState, gated: bool) -> InstalledAddonR
         .expect("save the addon binary");
 
     let record = InstalledAddonRecord {
+        uid: delulu_core::addons::compute_addon_uid(AddonType::Local, ADDON_ID, None),
         addon_id: ADDON_ID.to_string(),
         addon_type: AddonType::Local,
         name: "Fake Addon".to_string(),
         version: "1.0.0".to_string(),
+        available_version: None,
+        last_update_check_at: 0,
         base_url: None,
         installed_from: None,
         manifest_json: "{}".to_string(),
@@ -137,30 +140,34 @@ async fn meta_is_enriched_by_the_installed_binary() {
     install_fixture_addon(&state, false).await;
     let (router, session) = router_with_session(state).await;
 
-    let trailer_req = json!({
+    let rating_req = json!({
         "items": [{ "media_type": "movie", "tmdb_id": 550 }]
     });
     let (status, body) = send_json_with_session(
         &router,
         "POST",
-        "/api/v1/meta/trailers",
+        "/api/v1/meta/ratings",
         &test_bearer(),
         &session,
-        Some(trailer_req),
+        Some(rating_req.clone()),
     )
     .await;
 
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["ok"], true);
+    assert_eq!(body["results"][0]["imdb_id"], json!("tt0000550"));
+    assert_eq!(body["results"][0]["overall_imdb_rating"], json!(8.8));
     assert_eq!(
-        body["results"][0]["trailers"],
-        json!(["https://example.com/trailer.mp4"])
+        body["results"][0]["tomatometer"],
+        json!({ "score": 82, "state": "certified_fresh" })
     );
+    assert_eq!(
+        body["results"][0]["popcornmeter"],
+        json!({ "score": 91, "state": "verified_hot" })
+    );
+    assert_eq!(body["results"][0]["metacritic_score"], json!(74));
 
-    // Cross-cache preheat check: ratings should be resolved directly from cache now
-    let rating_req = json!({
-        "items": [{ "media_type": "movie", "tmdb_id": 550 }]
-    });
+    // Cache hit check on second ratings request
     let (status, body) = send_json_with_session(
         &router,
         "POST",

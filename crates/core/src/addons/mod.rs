@@ -21,5 +21,5 @@ pub use local::{
     AddonProcessRunner, LocalAddonHealth, LocalAddonInstaller, LocalAddonVerifier,
 };
 pub use stremio::{StremioAddonInstaller, StremioManifest};
-pub use types::AddonType;
+pub use types::{compute_addon_uid, AddonType};
 pub use visibility::HiddenLocalAddons;

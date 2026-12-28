@@ -16,6 +16,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::addons::AddonType;
+use crate::database::sqlite::traits::CatalogItemRecord;
 use crate::database::{AddonRepository, InstalledAddonRecord};
 use crate::error::{AppError, Result};
 
@@ -48,6 +49,13 @@ impl HiddenLocalAddons {
 
 #[async_trait]
 impl AddonRepository for HiddenLocalAddons {
+    async fn get_addon_by_uid(&self, uid: &str) -> Result<Option<InstalledAddonRecord>> {
+        match self.inner.get_addon_by_uid(uid).await? {
+            Some(rec) if rec.addon_type == AddonType::Local => Ok(None),
+            other => Ok(other),
+        }
+    }
+
     async fn get_addon(
         &self,
         addon_type: AddonType,
@@ -75,6 +83,26 @@ impl AddonRepository for HiddenLocalAddons {
         self.inner.list_addons_by_type(addon_type).await
     }
 
+    async fn list_addons_paginated(
+        &self,
+        addon_type: Option<AddonType>,
+        q: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<InstalledAddonRecord>, usize)> {
+        if addon_type == Some(AddonType::Local) {
+            return Ok((Vec::new(), 0));
+        }
+        let (mut items, total) = self
+            .inner
+            .list_addons_paginated(addon_type, q, limit, offset)
+            .await?;
+        let removed = items.len();
+        items.retain(|a| a.addon_type != AddonType::Local);
+        let adjusted_total = total.saturating_sub(removed - items.len());
+        Ok((items, adjusted_total))
+    }
+
     async fn upsert_addon(&self, record: InstalledAddonRecord) -> Result<()> {
         if record.addon_type == AddonType::Local {
             return Err(Self::hidden());
@@ -82,11 +110,29 @@ impl AddonRepository for HiddenLocalAddons {
         self.inner.upsert_addon(record).await
     }
 
+    async fn delete_addon_by_uid(&self, uid: &str) -> Result<()> {
+        if let Some(rec) = self.inner.get_addon_by_uid(uid).await? {
+            if rec.addon_type == AddonType::Local {
+                return Err(Self::hidden());
+            }
+        }
+        self.inner.delete_addon_by_uid(uid).await
+    }
+
     async fn delete_addon(&self, addon_type: AddonType, addon_id: &str) -> Result<()> {
         if addon_type == AddonType::Local {
             return Err(Self::hidden());
         }
         self.inner.delete_addon(addon_type, addon_id).await
+    }
+
+    async fn set_enabled_by_uid(&self, uid: &str, enabled: bool) -> Result<()> {
+        if let Some(rec) = self.inner.get_addon_by_uid(uid).await? {
+            if rec.addon_type == AddonType::Local {
+                return Err(Self::hidden());
+            }
+        }
+        self.inner.set_enabled_by_uid(uid, enabled).await
     }
 
     async fn set_enabled(
@@ -99,6 +145,19 @@ impl AddonRepository for HiddenLocalAddons {
             return Err(Self::hidden());
         }
         self.inner.set_enabled(addon_type, addon_id, enabled).await
+    }
+
+    async fn set_addon_api_key_by_uid(
+        &self,
+        uid: &str,
+        encrypted_key: Option<&str>,
+    ) -> Result<()> {
+        if let Some(rec) = self.inner.get_addon_by_uid(uid).await? {
+            if rec.addon_type == AddonType::Local {
+                return Err(Self::hidden());
+            }
+        }
+        self.inner.set_addon_api_key_by_uid(uid, encrypted_key).await
     }
 
     async fn set_addon_api_key(
@@ -115,8 +174,28 @@ impl AddonRepository for HiddenLocalAddons {
             .await
     }
 
+    async fn set_addon_update_info_by_uid(
+        &self,
+        uid: &str,
+        available_version: Option<&str>,
+        checked_at: i64,
+    ) -> Result<()> {
+        if let Some(rec) = self.inner.get_addon_by_uid(uid).await? {
+            if rec.addon_type == AddonType::Local {
+                return Err(Self::hidden());
+            }
+        }
+        self.inner
+            .set_addon_update_info_by_uid(uid, available_version, checked_at)
+            .await
+    }
+
     async fn list_catalog_sources(&self) -> Result<Vec<String>> {
         self.inner.list_catalog_sources().await
+    }
+
+    async fn list_catalog_sources_with_sync(&self) -> Result<Vec<(String, i64)>> {
+        self.inner.list_catalog_sources_with_sync().await
     }
 
     async fn add_catalog_source(&self, url: &str) -> Result<()> {
@@ -125,6 +204,37 @@ impl AddonRepository for HiddenLocalAddons {
 
     async fn remove_catalog_source(&self, url: &str) -> Result<()> {
         self.inner.remove_catalog_source(url).await
+    }
+
+    async fn replace_catalog_items(
+        &self,
+        catalog_url: &str,
+        items: &[CatalogItemRecord],
+        synced_at: i64,
+    ) -> Result<()> {
+        self.inner
+            .replace_catalog_items(catalog_url, items, synced_at)
+            .await
+    }
+
+    async fn list_catalog_items_paginated(
+        &self,
+        addon_type: Option<AddonType>,
+        q: Option<&str>,
+        limit: usize,
+        offset: usize,
+        _include_local: bool,
+    ) -> Result<(Vec<CatalogItemRecord>, usize)> {
+        self.inner
+            .list_catalog_items_paginated(addon_type, q, limit, offset, false)
+            .await
+    }
+
+    async fn get_catalog_item_by_uid(&self, uid: &str) -> Result<Option<CatalogItemRecord>> {
+        match self.inner.get_catalog_item_by_uid(uid).await? {
+            Some(item) if item.addon_type == AddonType::Local => Ok(None),
+            other => Ok(other),
+        }
     }
 }
 
@@ -136,10 +246,13 @@ mod tests {
 
     fn record(addon_type: AddonType, addon_id: &str) -> InstalledAddonRecord {
         InstalledAddonRecord {
+            uid: crate::addons::compute_addon_uid(addon_type, addon_id, None),
             addon_id: addon_id.to_string(),
             addon_type,
             name: addon_id.to_string(),
             version: "1.0.0".to_string(),
+            available_version: None,
+            last_update_check_at: 0,
             base_url: None,
             installed_from: None,
             manifest_json: "{}".to_string(),

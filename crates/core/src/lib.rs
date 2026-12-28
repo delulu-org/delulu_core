@@ -16,6 +16,7 @@ pub mod runtime;
 pub mod security;
 pub mod server;
 pub mod torrent;
+pub mod youtube;
 
 // Canonical alias for the internal stream proxy engine
 pub use server::internal::local_proxy as proxy;

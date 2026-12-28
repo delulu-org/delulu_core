@@ -34,6 +34,27 @@ pub struct TypeFilterQuery {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct PaginatedAddonQuery {
+    #[serde(rename = "type", default)]
+    pub addon_type: Option<AddonType>,
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
+const DEFAULT_PAGE_LIMIT: usize = 30;
+
+fn page_meta(limit: usize, offset: usize, items_len: usize, total: usize) -> (usize, usize, bool) {
+    let page = (offset / limit) + 1;
+    let total_pages = if total == 0 { 1 } else { total.div_ceil(limit) };
+    let has_more = offset + items_len < total;
+    (page, total_pages, has_more)
+}
+
+#[derive(Debug, Deserialize)]
 pub struct InstallAddonDto {
     #[serde(alias = "addonId")]
     pub addon_id: Option<String>,
@@ -64,6 +85,7 @@ pub struct SetApiKeyDto {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AddonResponseItem {
+    pub uid: String,
     pub addon_id: String,
     #[serde(rename = "type")]
     pub addon_type: AddonType,
@@ -88,6 +110,9 @@ pub struct AddonResponseItem {
     pub logo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_version: Option<String>,
+    pub update_available: bool,
     pub installed_at: i64,
     pub updated_at: i64,
 }
@@ -119,8 +144,11 @@ impl AddonResponseItem {
         is_authorized: bool,
         api_key_status: Option<String>,
     ) -> Self {
+        let uid = rec.effective_uid();
+        let update_available = rec.available_version.is_some();
         let (description, logo) = extract_manifest_presentation(&rec.manifest_json);
         Self {
+            uid,
             addon_id: rec.addon_id,
             addon_type: rec.addon_type,
             name: rec.name,
@@ -140,6 +168,8 @@ impl AddonResponseItem {
             description,
             logo,
             manifest_url: rec.installed_from,
+            available_version: rec.available_version,
+            update_available,
             installed_at: rec.installed_at,
             updated_at: rec.updated_at,
         }
@@ -176,25 +206,39 @@ pub async fn health_handler(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
-/// GET /api/v1/catalog - Browse catalog with optional `?type=local|http` query.
+/// GET /api/v1/catalog - Browse cached catalog with Core-enforced pagination (max 30) & search.
 pub async fn list_catalog_handler(
     _auth: AuthContext,
     State(state): State<AppState>,
-    Query(query): Query<TypeFilterQuery>,
+    Query(query): Query<PaginatedAddonQuery>,
 ) -> Result<Json<Value>> {
-    let catalog_guard = state.catalog.read().await;
-    let statuses = CatalogManager::get_catalog_status(
-        &catalog_guard,
+    let limit = query.limit.unwrap_or(DEFAULT_PAGE_LIMIT).clamp(1, DEFAULT_PAGE_LIMIT);
+    let offset = query.offset.unwrap_or(0);
+
+    let (items, total) = CatalogManager::get_catalog_page(
         query.addon_type,
+        query.q.as_deref(),
+        limit,
+        offset,
+        state.config.capabilities.local_addons,
         &state.addon_repo,
         &state.vault,
     )
     .await?;
 
+    let (page, total_pages, has_more) = page_meta(limit, offset, items.len(), total);
+
     Ok(Json(json!({
         "ok": true,
         "filter": query.addon_type,
-        "catalog": statuses
+        "items": items,
+        "catalog": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "page": page,
+        "total_pages": total_pages,
+        "has_more": has_more,
     })))
 }
 
@@ -252,12 +296,22 @@ pub async fn refresh_catalog_handler(
     _auth: AuthContext,
     State(state): State<AppState>,
 ) -> Result<Json<Value>> {
-    let fresh = CatalogManager::sync_all_catalogs(
-        &state.addon_repo,
-        state.config.capabilities,
-        state.config.outbound,
-    )
-    .await;
+    let (fresh, updates_res) = tokio::join!(
+        CatalogManager::sync_all_catalogs(
+            &state.addon_repo,
+            state.config.capabilities,
+            state.config.outbound,
+        ),
+        crate::addons::catalog::check_all_addon_updates(
+            &state.addon_repo,
+            state.config.outbound,
+            false,
+        )
+    );
+
+    if let Err(e) = updates_res {
+        tracing::warn!("[Catalog] Addon update check during catalog refresh failed: {e}");
+    }
 
     let mut guard = state.catalog.write().await;
     *guard = fresh;
@@ -335,26 +389,38 @@ pub async fn remove_catalog_source_handler(
     })))
 }
 
-/// GET /api/v1/addons - List installed add-ons with optional `?type=local|http` filter.
+/// GET /api/v1/addons - List installed add-ons with Core-enforced pagination (max 30), type filter & search.
 pub async fn list_addons_handler(
     _auth: AuthContext,
     State(state): State<AppState>,
-    Query(query): Query<TypeFilterQuery>,
+    Query(query): Query<PaginatedAddonQuery>,
 ) -> Result<Json<Value>> {
-    let addons = match query.addon_type {
-        Some(t) => state.addon_repo.list_addons_by_type(t).await?,
-        None => state.addon_repo.list_addons().await?,
-    };
+    let limit = query.limit.unwrap_or(DEFAULT_PAGE_LIMIT).clamp(1, DEFAULT_PAGE_LIMIT);
+    let offset = query.offset.unwrap_or(0);
+
+    let (addons, total) = state
+        .addon_repo
+        .list_addons_paginated(query.addon_type, query.q.as_deref(), limit, offset)
+        .await?;
 
     let items: Vec<AddonResponseItem> = addons
         .into_iter()
         .map(|a| AddonResponseItem::from_record_with_vault(a, &state.vault))
         .collect();
 
+    let (page, total_pages, has_more) = page_meta(limit, offset, items.len(), total);
+
     Ok(Json(json!({
         "ok": true,
         "filter": query.addon_type,
-        "addons": items
+        "items": items,
+        "addons": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "page": page,
+        "total_pages": total_pages,
+        "has_more": has_more,
     })))
 }
 
@@ -708,8 +774,9 @@ pub async fn custom_install_addon_handler(
     // Drop the catalog read lock before async DB and installation operations
     drop(cat_guard);
 
-    // 6. Version & Re-install check against SQLite database
-    let existing = state.addon_repo.get_addon(addon_type, addon_id).await?;
+    // 6. Version & Re-install check against SQLite database keyed by UID (type + id + manifest_url)
+    let uid = crate::addons::compute_addon_uid(addon_type, addon_id, Some(&manifest_url));
+    let existing = state.addon_repo.get_addon_by_uid(&uid).await?;
 
     if let Some(ref inst) = existing {
         if inst.version == version && !dto.force {
@@ -718,6 +785,7 @@ pub async fn custom_install_addon_handler(
                 Json(json!({
                     "ok": true,
                     "action": "already_installed",
+                    "uid": uid,
                     "addon_id": inst.addon_id,
                     "version": inst.version,
                     "addon": AddonResponseItem::from(inst.clone()),
@@ -732,7 +800,7 @@ pub async fn custom_install_addon_handler(
 
     // 7. If updating an existing JS addon (version changed or force), purge old JS bundle dir first
     if existing.is_some() && addon_type == AddonType::Js {
-        let _ = state.storage.delete_addon_js_dir(addon_id).await;
+        let _ = state.storage.delete_addon_js_dir(&uid).await;
     }
 
     // 8. Execute installation pipeline
@@ -810,7 +878,47 @@ pub async fn custom_install_addon_handler(
     ))
 }
 
-/// DELETE /api/v1/addons/{addon_type}/{addon_id} - Canonical uninstall endpoint.
+async fn perform_uninstall(state: &AppState, record: &InstalledAddonRecord) -> Result<Value> {
+    let uid = record.effective_uid();
+    let binary_deleted = match record.addon_type {
+        AddonType::Local => {
+            let a = state.storage.delete_addon_binary(&uid).await?;
+            let b = state.storage.delete_addon_binary(&record.addon_id).await?;
+            a || b
+        }
+        AddonType::Js => {
+            let a = state.storage.delete_addon_js_dir(&uid).await?;
+            let b = state.storage.delete_addon_js_dir(&record.addon_id).await?;
+            a || b
+        }
+        AddonType::Http | AddonType::Stremio => false,
+    };
+
+    state.addon_repo.delete_addon_by_uid(&uid).await?;
+    let _ = state.orchestrator.cache().purge_all().await;
+
+    let notification = json!({
+        "uid": uid,
+        "addon_id": record.addon_id,
+        "name": record.name,
+        "type": record.addon_type,
+        "status": "uninstalled",
+        "uninstalled_at": chrono::Utc::now().timestamp()
+    });
+
+    Ok(json!({
+        "ok": true,
+        "event": "addon_uninstalled",
+        "uid": uid,
+        "addon_id": record.addon_id,
+        "type": record.addon_type,
+        "binary_deleted": binary_deleted,
+        "notification": notification,
+        "message": format!("Addon '{}' of type '{}' uninstalled successfully", record.addon_id, record.addon_type)
+    }))
+}
+
+/// DELETE /api/v1/addons/{addon_type}/{addon_id}
 pub async fn uninstall_addon_handler(
     _auth: AuthContext,
     AxumPath((addon_type, addon_id)): AxumPath<(AddonType, String)>,
@@ -825,45 +933,57 @@ pub async fn uninstall_addon_handler(
                 "Addon '{addon_id}' of type '{addon_type}' is not installed"
             ))
         })?;
+    Ok(Json(perform_uninstall(&state, &record).await?))
+}
 
-    // A local addon's files live in exactly one directory, keyed by its id, so
-    // uninstall is a single recursive delete - there is no separately recorded
-    // file to chase, and no second layout that might be left behind.
-    let binary_deleted = match addon_type {
-        AddonType::Local => state.storage.delete_addon_binary(&addon_id).await?,
-        AddonType::Js => state.storage.delete_addon_js_dir(&addon_id).await?,
-        AddonType::Http | AddonType::Stremio => false,
-    };
+/// DELETE /api/v1/addons/item/{uid}
+pub async fn uninstall_addon_by_uid_handler(
+    _auth: AuthContext,
+    AxumPath(uid): AxumPath<String>,
+    State(state): State<AppState>,
+) -> Result<Json<Value>> {
+    let record = state
+        .addon_repo
+        .get_addon_by_uid(&uid)
+        .await?
+        .ok_or_else(|| AppError::AddonNotFound(format!("Addon '{uid}' is not installed")))?;
+    Ok(Json(perform_uninstall(&state, &record).await?))
+}
 
-    // Delete record from SQLite database
-    state.addon_repo.delete_addon(addon_type, &addon_id).await?;
-
-    // Invalidate the media cache
-    let _ = state.orchestrator.cache().purge_all().await;
-
-    tracing::info!(
-        "[Addon] Successfully uninstalled addon '{}' (type: {}, binary_deleted: {})",
-        addon_id,
-        addon_type,
-        binary_deleted
-    );
-
-    let notification = json!({
-        "addon_id": addon_id,
-        "name": record.name,
-        "type": addon_type,
-        "status": "uninstalled",
-        "uninstalled_at": chrono::Utc::now().timestamp()
-    });
-
+/// GET /api/v1/addons/item/{uid}
+pub async fn get_addon_by_uid_handler(
+    _auth: AuthContext,
+    AxumPath(uid): AxumPath<String>,
+    State(state): State<AppState>,
+) -> Result<Json<Value>> {
+    let addon = state
+        .addon_repo
+        .get_addon_by_uid(&uid)
+        .await?
+        .ok_or_else(|| AppError::AddonNotFound(format!("Addon '{uid}' is not installed")))?;
     Ok(Json(json!({
         "ok": true,
-        "event": "addon_uninstalled",
-        "addon_id": addon_id,
-        "type": addon_type,
-        "binary_deleted": binary_deleted,
-        "notification": notification,
-        "message": format!("Addon '{addon_id}' of type '{addon_type}' uninstalled successfully")
+        "addon": AddonResponseItem::from_record_with_vault(addon, &state.vault)
+    })))
+}
+
+/// PATCH /api/v1/addons/item/{uid}
+pub async fn update_addon_state_by_uid_handler(
+    _auth: AuthContext,
+    AxumPath(uid): AxumPath<String>,
+    State(state): State<AppState>,
+    Json(dto): Json<UpdateAddonStateDto>,
+) -> Result<Json<Value>> {
+    state.addon_repo.set_enabled_by_uid(&uid, dto.is_enabled).await?;
+    let _ = state.orchestrator.cache().purge_all().await;
+    let updated = state
+        .addon_repo
+        .get_addon_by_uid(&uid)
+        .await?
+        .ok_or_else(|| AppError::AddonNotFound(format!("Addon '{uid}' not found")))?;
+    Ok(Json(json!({
+        "ok": true,
+        "addon": AddonResponseItem::from_record_with_vault(updated, &state.vault)
     })))
 }
 
@@ -879,7 +999,6 @@ pub async fn update_addon_state_handler(
         .set_enabled(addon_type, &addon_id, dto.is_enabled)
         .await?;
 
-    // Invalidate the media cache
     let _ = state.orchestrator.cache().purge_all().await;
 
     let updated = state
@@ -894,11 +1013,82 @@ pub async fn update_addon_state_handler(
 
     Ok(Json(json!({
         "ok": true,
-        "addon": AddonResponseItem::from(updated)
+        "addon": AddonResponseItem::from_record_with_vault(updated, &state.vault)
     })))
 }
 
-/// GET /api/v1/addons/{addon_type}/{addon_id}/health - Health check ping for installed add-on.
+async fn perform_health_check(state: &AppState, record: &InstalledAddonRecord) -> Result<Value> {
+    let addon_type = record.addon_type;
+    let addon_id = record.addon_id.clone();
+    match addon_type {
+        AddonType::Local => {
+            let binary = local::resolve_binary(record, &state.storage)?;
+            let pong = LocalAddonHealth::ping(&binary.path, &binary.sha256, &addon_id).await?;
+            Ok(json!({
+                "ok": true,
+                "uid": record.effective_uid(),
+                "type": addon_type,
+                "addon_id": addon_id,
+                "health": pong
+            }))
+        }
+        AddonType::Http => {
+            let base_url = record.base_url.clone().ok_or_else(|| {
+                AppError::Verification("HTTP addon has no base URL to query".to_string())
+            })?;
+            let client = HttpAddonClient::new(state.config.outbound);
+            let pong = client.health_check(&base_url).await?;
+            Ok(json!({
+                "ok": true,
+                "uid": record.effective_uid(),
+                "type": addon_type,
+                "addon_id": addon_id,
+                "health": pong
+            }))
+        }
+        AddonType::Stremio => {
+            let base_url = record.base_url.clone().ok_or_else(|| {
+                AppError::Verification("Stremio addon has no base URL to query".to_string())
+            })?;
+            let url = format!("{}/manifest.json", base_url.trim_end_matches('/'));
+            let resp = crate::net::safe_get_or_post(
+                reqwest::Method::GET,
+                &url,
+                None,
+                None,
+                Some(std::time::Duration::from_secs(5)),
+                state.config.outbound,
+            )
+            .await?;
+            if !resp.status().is_success() {
+                return Err(AppError::AddonExecution {
+                    addon_id: addon_id.clone(),
+                    message: format!("manifest check returned HTTP {}", resp.status()),
+                });
+            }
+            Ok(json!({
+                "ok": true,
+                "uid": record.effective_uid(),
+                "type": addon_type,
+                "addon_id": addon_id,
+                "health": { "status": "healthy", "version": record.version }
+            }))
+        }
+        AddonType::Js => {
+            let resolved = crate::addons::js::resolve_bundle(record, &state.storage)?;
+            let _code = resolved.read_and_verify().await?;
+            Ok(json!({
+                "ok": true,
+                "uid": record.effective_uid(),
+                "type": addon_type,
+                "addon_id": addon_id,
+                "health": { "status": "healthy", "version": record.version, "runtime": "quickjs", "tamper_check": "verified" }
+            }))
+        }
+    }
+}
+
+/// GET /api/v1/addons/{addon_type}/{addon_id}/health
 pub async fn get_addon_health_handler(
     _auth: AuthContext,
     AxumPath((addon_type, addon_id)): AxumPath<(AddonType, String)>,
@@ -913,83 +1103,21 @@ pub async fn get_addon_health_handler(
                 "Addon '{addon_id}' of type '{addon_type}' is not installed"
             ))
         })?;
+    Ok(Json(perform_health_check(&state, &record).await?))
+}
 
-    match addon_type {
-        AddonType::Local => {
-            let binary = local::resolve_binary(&record, &state.storage)?;
-            let pong = LocalAddonHealth::ping(&binary.path, &binary.sha256, &addon_id).await?;
-
-            Ok(Json(json!({
-                "ok": true,
-                "type": addon_type,
-                "addon_id": addon_id,
-                "health": pong
-            })))
-        }
-        AddonType::Http => {
-            let base_url = record.base_url.ok_or_else(|| {
-                AppError::Verification("HTTP addon has no base URL to query".to_string())
-            })?;
-
-            let client = HttpAddonClient::new(state.config.outbound);
-            let pong = client.health_check(&base_url).await?;
-
-            Ok(Json(json!({
-                "ok": true,
-                "type": addon_type,
-                "addon_id": addon_id,
-                "health": pong
-            })))
-        }
-        AddonType::Stremio => {
-            let base_url = record.base_url.ok_or_else(|| {
-                AppError::Verification("Stremio addon has no base URL to query".to_string())
-            })?;
-            let url = format!("{}/manifest.json", base_url.trim_end_matches('/'));
-
-            let resp = crate::net::safe_get_or_post(
-                reqwest::Method::GET,
-                &url,
-                None,
-                None,
-                Some(std::time::Duration::from_secs(5)),
-                state.config.outbound,
-            )
-            .await?;
-
-            if !resp.status().is_success() {
-                return Err(AppError::AddonExecution {
-                    addon_id: addon_id.clone(),
-                    message: format!("manifest check returned HTTP {}", resp.status()),
-                });
-            }
-
-            Ok(Json(json!({
-                "ok": true,
-                "type": addon_type,
-                "addon_id": addon_id,
-                "health": {
-                    "status": "healthy",
-                    "version": record.version
-                }
-            })))
-        }
-        AddonType::Js => {
-            let resolved = crate::addons::js::resolve_bundle(&record, &state.storage)?;
-            let _code = resolved.read_and_verify().await?;
-            Ok(Json(json!({
-                "ok": true,
-                "type": addon_type,
-                "addon_id": addon_id,
-                "health": {
-                    "status": "healthy",
-                    "version": record.version,
-                    "runtime": "quickjs",
-                    "tamper_check": "verified"
-                }
-            })))
-        }
-    }
+/// GET /api/v1/addons/item/{uid}/health
+pub async fn get_addon_health_by_uid_handler(
+    _auth: AuthContext,
+    AxumPath(uid): AxumPath<String>,
+    State(state): State<AppState>,
+) -> Result<Json<Value>> {
+    let record = state
+        .addon_repo
+        .get_addon_by_uid(&uid)
+        .await?
+        .ok_or_else(|| AppError::AddonNotFound(format!("Addon '{uid}' is not installed")))?;
+    Ok(Json(perform_health_check(&state, &record).await?))
 }
 
 /// Refuse key operations on an addon that declares no key gate.
@@ -1076,6 +1204,61 @@ pub async fn verify_addon_api_key(
     }
 }
 
+async fn perform_set_api_key(
+    state: &AppState,
+    addon: &InstalledAddonRecord,
+    raw_key: &str,
+) -> Result<Json<Value>> {
+    ensure_api_key_gated(addon)?;
+    let clean_key = raw_key.trim();
+    if clean_key.is_empty() {
+        return Err(AppError::Validation("API key cannot be empty".to_string()));
+    }
+
+    verify_addon_api_key(state, addon, clean_key).await?;
+
+    let uid = addon.effective_uid();
+    let encrypted_key = state.vault.encrypt_for_uid(&uid, clean_key)?;
+    state
+        .addon_repo
+        .set_addon_api_key_by_uid(&uid, Some(&encrypted_key))
+        .await?;
+
+    let _ = state.orchestrator.cache().purge_all().await;
+
+    Ok(Json(json!({
+        "ok": true,
+        "uid": uid,
+        "addon_id": addon.addon_id,
+        "type": addon.addon_type,
+        "api_key_required": addon.api_key_required,
+        "api_key_page_url": addon.api_key_page_url,
+        "is_authorized": true,
+        "message": "API key successfully verified and saved"
+    })))
+}
+
+async fn perform_delete_api_key(
+    state: &AppState,
+    addon: &InstalledAddonRecord,
+) -> Result<Json<Value>> {
+    ensure_api_key_gated(addon)?;
+    let uid = addon.effective_uid();
+    state.addon_repo.set_addon_api_key_by_uid(&uid, None).await?;
+    let _ = state.orchestrator.cache().purge_all().await;
+
+    Ok(Json(json!({
+        "ok": true,
+        "uid": uid,
+        "addon_id": addon.addon_id,
+        "type": addon.addon_type,
+        "api_key_required": addon.api_key_required,
+        "api_key_page_url": addon.api_key_page_url,
+        "is_authorized": false,
+        "message": "API key removed"
+    })))
+}
+
 /// PUT /api/v1/addons/{addon_type}/{addon_id}/api-key - Verify and save encrypted API key.
 pub async fn set_addon_api_key_handler(
     _auth: AuthContext,
@@ -1092,42 +1275,22 @@ pub async fn set_addon_api_key_handler(
                 "Addon '{addon_id}' of type '{addon_type}' is not installed"
             ))
         })?;
+    perform_set_api_key(&state, &addon, &dto.api_key).await
+}
 
-    ensure_api_key_gated(&addon)?;
-
-    let clean_key = dto.api_key.trim();
-    if clean_key.is_empty() {
-        return Err(AppError::Validation("API key cannot be empty".to_string()));
-    }
-
-    // 1. Probe the addon with the provided API key first to verify validity
-    verify_addon_api_key(&state, &addon, clean_key).await?;
-
-    // 2. Encrypt and persist the key in vault and database
-    let encrypted_key = state.vault.encrypt(clean_key)?;
-    state
+/// PUT /api/v1/addons/item/{uid}/api-key
+pub async fn set_addon_api_key_by_uid_handler(
+    _auth: AuthContext,
+    AxumPath(uid): AxumPath<String>,
+    State(state): State<AppState>,
+    Json(dto): Json<SetApiKeyDto>,
+) -> Result<Json<Value>> {
+    let addon = state
         .addon_repo
-        .set_addon_api_key(addon_type, &addon_id, Some(&encrypted_key))
-        .await?;
-
-    // Invalidate the media cache
-    let _ = state.orchestrator.cache().purge_all().await;
-
-    tracing::info!(
-        "[Security] Successfully verified and encrypted API key for {} addon '{}'",
-        addon_type,
-        addon_id
-    );
-
-    Ok(Json(json!({
-        "ok": true,
-        "addon_id": addon_id,
-        "type": addon_type,
-        "api_key_required": addon.api_key_required,
-        "api_key_page_url": addon.api_key_page_url,
-        "is_authorized": true,
-        "message": "API key successfully verified and saved"
-    })))
+        .get_addon_by_uid(&uid)
+        .await?
+        .ok_or_else(|| AppError::AddonNotFound(format!("Addon '{uid}' is not installed")))?;
+    perform_set_api_key(&state, &addon, &dto.api_key).await
 }
 
 /// POST /api/v1/addons/{addon_type}/{addon_id}/api-key/verify - Dry-run test API key without saving.
@@ -1158,6 +1321,7 @@ pub async fn verify_addon_api_key_handler(
 
     Ok(Json(json!({
         "ok": true,
+        "uid": addon.effective_uid(),
         "addon_id": addon_id,
         "type": addon_type,
         "valid": true,
@@ -1165,10 +1329,35 @@ pub async fn verify_addon_api_key_handler(
     })))
 }
 
+/// POST /api/v1/addons/item/{uid}/api-key/verify
+pub async fn verify_addon_api_key_by_uid_handler(
+    _auth: AuthContext,
+    AxumPath(uid): AxumPath<String>,
+    State(state): State<AppState>,
+    Json(dto): Json<SetApiKeyDto>,
+) -> Result<Json<Value>> {
+    let addon = state
+        .addon_repo
+        .get_addon_by_uid(&uid)
+        .await?
+        .ok_or_else(|| AppError::AddonNotFound(format!("Addon '{uid}' is not installed")))?;
+    ensure_api_key_gated(&addon)?;
+    let clean_key = dto.api_key.trim();
+    if clean_key.is_empty() {
+        return Err(AppError::Validation("API key cannot be empty".to_string()));
+    }
+    verify_addon_api_key(&state, &addon, clean_key).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "uid": uid,
+        "addon_id": addon.addon_id,
+        "type": addon.addon_type,
+        "valid": true,
+        "message": "API key is valid"
+    })))
+}
+
 /// DELETE /api/v1/addons/{addon_type}/{addon_id}/api-key - Remove encrypted API key.
-///
-/// Refuses an addon that declares no key gate: a `200` there would report a
-/// removal that could never have happened.
 pub async fn delete_addon_api_key_handler(
     _auth: AuthContext,
     AxumPath((addon_type, addon_id)): AxumPath<(AddonType, String)>,
@@ -1183,37 +1372,100 @@ pub async fn delete_addon_api_key_handler(
                 "Addon '{addon_id}' of type '{addon_type}' is not installed"
             ))
         })?;
+    perform_delete_api_key(&state, &addon).await
+}
 
-    ensure_api_key_gated(&addon)?;
-
-    state
+/// DELETE /api/v1/addons/item/{uid}/api-key
+pub async fn delete_addon_api_key_by_uid_handler(
+    _auth: AuthContext,
+    AxumPath(uid): AxumPath<String>,
+    State(state): State<AppState>,
+) -> Result<Json<Value>> {
+    let addon = state
         .addon_repo
-        .set_addon_api_key(addon_type, &addon_id, None)
-        .await?;
+        .get_addon_by_uid(&uid)
+        .await?
+        .ok_or_else(|| AppError::AddonNotFound(format!("Addon '{uid}' is not installed")))?;
+    perform_delete_api_key(&state, &addon).await
+}
 
-    // Invalidate the media cache
-    let _ = state.orchestrator.cache().purge_all().await;
-
-    // Past the gate the addon always requires a key, so removing one always
-    // leaves it unauthorized. No ciphertext remains on the record (there was
-    // none to begin with on an ungated addon, and that case is refused above).
-    let is_authorized = false;
-
-    tracing::info!(
-        "[Security] Cleared API key for {} addon '{}'",
-        addon_type,
-        addon_id
-    );
-
+/// POST /api/v1/addons/check-updates - Check all installed addons' `installed_from` URLs concurrently.
+pub async fn check_addon_updates_handler(
+    _auth: AuthContext,
+    State(state): State<AppState>,
+) -> Result<Json<Value>> {
+    let statuses = crate::addons::catalog::check_all_addon_updates(
+        &state.addon_repo,
+        state.config.outbound,
+        false,
+    )
+    .await?;
+    let updates: Vec<_> = statuses.into_iter().filter(|s| s.update_available).collect();
     Ok(Json(json!({
         "ok": true,
-        "addon_id": addon_id,
-        "type": addon_type,
-        "api_key_required": addon.api_key_required,
-        "api_key_page_url": addon.api_key_page_url,
-        "is_authorized": is_authorized,
-        "message": "API key removed"
+        "updates": updates,
+        "checked_at": chrono::Utc::now().timestamp()
     })))
+}
+
+/// POST /api/v1/addons/item/{uid}/check-update - Check a single installed addon by UID.
+pub async fn check_single_addon_update_handler(
+    _auth: AuthContext,
+    AxumPath(uid): AxumPath<String>,
+    State(state): State<AppState>,
+) -> Result<Json<Value>> {
+    let record = state
+        .addon_repo
+        .get_addon_by_uid(&uid)
+        .await?
+        .ok_or_else(|| AppError::AddonNotFound(format!("Addon '{uid}' is not installed")))?;
+    let status = crate::addons::catalog::check_single_addon_update(
+        &record,
+        &state.addon_repo,
+        state.config.outbound,
+    )
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "uid": status.uid,
+        "addon_id": status.addon_id,
+        "type": status.addon_type,
+        "current_version": status.current_version,
+        "available_version": status.available_version,
+        "update_available": status.update_available,
+    })))
+}
+
+/// POST /api/v1/addons/item/{uid}/update - Reinstall/update an addon from its `installed_from` manifest URL.
+pub async fn update_addon_by_uid_handler(
+    auth: AuthContext,
+    AxumPath(uid): AxumPath<String>,
+    State(state): State<AppState>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let record = state
+        .addon_repo
+        .get_addon_by_uid(&uid)
+        .await?
+        .ok_or_else(|| AppError::AddonNotFound(format!("Addon '{uid}' is not installed")))?;
+    let manifest_url = record
+        .installed_from
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| {
+            AppError::Validation("Addon has no source manifest URL to update from".to_string())
+        })?
+        .to_string();
+
+    custom_install_addon_handler(
+        auth,
+        State(state),
+        Json(InstallCustomAddonDto {
+            manifest_url,
+            force: true,
+        }),
+    )
+    .await
 }
 
 fn parse_media_request(
@@ -1303,33 +1555,7 @@ fn validate_slice_items(items: &[MetaSliceItemRequest]) -> Result<()> {
     Ok(())
 }
 
-/// POST /api/v1/meta/trailers - Dedicated slice resolution for trailers
-pub async fn resolve_meta_trailers_handler(
-    _auth: AuthContext,
-    State(state): State<AppState>,
-    Json(body): Json<MetaSliceBatchRequest>,
-) -> Result<Json<Value>> {
-    validate_slice_items(&body.items)?;
-
-    let query_items: Vec<(dad_local_core::MediaType, u32, Option<u32>)> = body
-        .items
-        .iter()
-        .map(|it| (it.media_type, it.tmdb_id, it.s))
-        .collect();
-
-    let results = state
-        .orchestrator
-        .resolve_trailers(&state.meta_repo, query_items)
-        .await?;
-
-    Ok(Json(json!({
-        "ok": true,
-        "count": results.len(),
-        "results": results
-    })))
-}
-
-/// POST /api/v1/meta/ratings - Dedicated slice resolution for IMDb ratings
+/// POST /api/v1/meta/ratings - Dedicated slice resolution for IMDb, Rotten Tomatoes, and Metacritic ratings
 pub async fn resolve_meta_ratings_handler(
     _auth: AuthContext,
     State(state): State<AppState>,
@@ -2714,40 +2940,6 @@ pub async fn logout_account_handler(
     })))
 }
 
-/// DELETE /api/v1/account - Permanently delete the active account and all its data.
-///
-/// Cascades (via foreign keys) to every profile, profile session, continue-watching
-/// row, watch-history row, watchlist item and favorite owned by the account.
-/// For cloud accounts, also invokes the Supabase delete_user_account RPC.
-pub async fn delete_account_handler(
-    BearerAuth { owner_id }: BearerAuth,
-    State(state): State<AppState>,
-) -> Result<Json<Value>> {
-    if let Some(sess) = state.cloud_auth_store.get_session(&owner_id) {
-        if let Some(supabase) = state.supabase.as_ref() {
-            let _ = supabase.delete_user_account(&sess.access_token).await;
-        }
-        state.cloud_auth_store.remove_session(&owner_id);
-        let _ = state.config.credential_store.delete_credential("cloud_session");
-    } else {
-        state.account_repo.delete_account(&owner_id).await?;
-    }
-
-    if let Some(active) = state.cloud_auth_store.get_active_account_id().await {
-        if active == owner_id {
-            state.cloud_auth_store.set_active_account_id(None).await;
-        }
-    }
-    // Invalidate any live profile sessions for this owner so a stale token
-    // cannot keep operating against a now-deleted account.
-    let _ = state.session_store.revoke_all_for_owner(&owner_id).await;
-    Ok(Json(json!({
-        "ok": true,
-        "deleted": true,
-        "account_id": owner_id
-    })))
-}
-
 fn engine_settings_payload(settings: crate::torrent::EngineSettings) -> Value {
     let is_optimized = settings.is_bt_optimized();
     let mut val = serde_json::to_value(settings).unwrap_or_default();
@@ -2802,10 +2994,13 @@ mod tests {
     #[test]
     fn installed_addon_response_extracts_description_and_safe_logo_from_manifest() {
         let rec = InstalledAddonRecord {
+            uid: "test-uid-torrentio".to_string(),
             addon_id: "com.stremio.torrentio.addon".to_string(),
             addon_type: AddonType::Stremio,
             name: "Torrentio".to_string(),
             version: "0.0.15".to_string(),
+            available_version: None,
+            last_update_check_at: 0,
             base_url: Some("https://torrentio.strem.fun".to_string()),
             installed_from: Some("https://torrentio.strem.fun/manifest.json".to_string()),
             manifest_json: json!({

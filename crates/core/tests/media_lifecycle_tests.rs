@@ -163,10 +163,17 @@ async fn test_continue_watching_lifecycle_and_smart_resume_playback() {
 
     // 3. Install Addon
     let addon_record = InstalledAddonRecord {
+        uid: delulu_core::addons::compute_addon_uid(
+            AddonType::Http,
+            "org.delulu.smart_streamer",
+            Some(&format!("{base_url}/manifest.json")),
+        ),
         addon_id: "org.delulu.smart_streamer".to_string(),
         addon_type: AddonType::Http,
         name: "Smart Streamer Addon".to_string(),
         version: "1.0.0".to_string(),
+        available_version: None,
+        last_update_check_at: 0,
         base_url: Some(base_url.clone()),
         installed_from: Some(format!("{base_url}/manifest.json")),
         manifest_json: "{}".to_string(),

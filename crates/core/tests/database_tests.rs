@@ -15,10 +15,17 @@ async fn test_sqlite_addon_repository_in_memory() {
     let repo = SqliteAddonRepository::new(db);
 
     let local_record = InstalledAddonRecord {
+        uid: delulu_core::addons::compute_addon_uid(
+            AddonType::Local,
+            "dev.fearless.traileroo",
+            Some("https://example.com/traileroo/manifest.json"),
+        ),
         addon_id: "dev.fearless.traileroo".to_string(),
         addon_type: AddonType::Local,
         name: "Traileroo".to_string(),
         version: "0.2.0".to_string(),
+        available_version: None,
+        last_update_check_at: 0,
         base_url: None,
         installed_from: Some("https://example.com/traileroo/manifest.json".to_string()),
         manifest_json: r#"{"id":"dev.fearless.traileroo","capabilities":["meta"]}"#.to_string(),
@@ -41,10 +48,17 @@ async fn test_sqlite_addon_repository_in_memory() {
     };
 
     let http_record = InstalledAddonRecord {
+        uid: delulu_core::addons::compute_addon_uid(
+            AddonType::Http,
+            "org.delulu.pd",
+            Some("https://pd.org-delulu.workers.dev/manifest.json"),
+        ),
         addon_id: "org.delulu.pd".to_string(),
         addon_type: AddonType::Http,
         name: "Public Domain".to_string(),
         version: "1.0.0".to_string(),
+        available_version: None,
+        last_update_check_at: 0,
         base_url: Some("https://pd.org-delulu.workers.dev".to_string()),
         installed_from: Some("https://pd.org-delulu.workers.dev/manifest.json".to_string()),
         manifest_json: r#"{"id":"org.delulu.pd","capabilities":["direct_stream","torrent"]}"#
@@ -202,13 +216,14 @@ async fn test_over_http_a_fresh_boot_produces_the_baseline_schema() {
         "profiles",
         "profile_sessions",
         "addon_states",
+        "catalog_sources",
+        "catalog_items",
         "continue_watching",
         "watch_history",
         "watchlist",
         "favorites",
         "media_response_cache",
         "media_title_meta",
-        "media_trailers",
         "media_episode_ratings",
         "local_engine_settings",
     ];

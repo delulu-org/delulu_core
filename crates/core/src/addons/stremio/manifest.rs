@@ -76,8 +76,10 @@ pub struct StremioBehaviorHints {
 
 impl StremioManifest {
     pub fn parse(raw: &Value) -> Result<Self> {
-        let mut manifest: Self = serde_json::from_value(raw.clone())
-            .map_err(|e| AppError::Verification(format!("Invalid Stremio addon manifest: {e}")))?;
+        let mut manifest: Self = serde_json::from_value(raw.clone()).map_err(|e| {
+            tracing::warn!("[StremioManifest] Invalid manifest JSON: {e}");
+            AppError::Verification("Invalid Stremio addon manifest format.".to_string())
+        })?;
 
         // A bad logo is cosmetic; it must not block an otherwise valid addon.
         if let Some(logo) = manifest.logo.as_deref() {

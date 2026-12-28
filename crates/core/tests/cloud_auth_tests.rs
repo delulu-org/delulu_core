@@ -76,12 +76,12 @@ async fn test_cloud_oauth_pkce_url_generation() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["ok"], true);
     assert_eq!(val["provider"], "google");
-    assert_eq!(val["redirect_to"], "delulu://auth/callback");
+    assert_eq!(val["redirect_to"], "https://delusion.tech/auth/callback");
 
     let url = val["url"].as_str().unwrap();
     assert!(url.starts_with("https://mock-proj.supabase.co/auth/v1/authorize?"));
     assert!(url.contains("provider=google"));
-    assert!(url.contains("redirect_to=delulu%3A%2F%2Fauth%2Fcallback"));
+    assert!(url.contains("redirect_to=https%3A%2F%2Fdelusion.tech%2Fauth%2Fcallback"));
     assert!(url.contains("code_challenge="));
     assert!(url.contains("code_challenge_method=s256"));
     assert!(url.contains("state="));

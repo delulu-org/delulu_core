@@ -1,5 +1,5 @@
 use aes_gcm::{
-    aead::{Aead, AeadCore, KeyInit, OsRng},
+    aead::{Aead, AeadCore, KeyInit, OsRng, Payload},
     Aes256Gcm, Key, Nonce,
 };
 
@@ -14,6 +14,8 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// Envelope version. The payload that follows is `<key-id>:<nonce>:<ciphertext>`.
 pub const KEY_VERSION_PREFIX: &str = "v1:";
+/// Bound envelope version: AEAD AAD binds ciphertext to an addon UID hash.
+pub const KEY_VERSION_V2_PREFIX: &str = "v2:";
 
 /// Length of the master-key fingerprint, in hex characters (8 bytes).
 ///
@@ -184,6 +186,37 @@ impl ApiKeyVault {
         ))
     }
 
+    /// Encrypt an API key bound to a specific addon `uid` via AEAD AAD (`v2:<key-id>:<nonce>:<ciphertext>`).
+    pub fn encrypt_for_uid(&self, uid: &str, plaintext: &str) -> Result<String> {
+        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+        let ciphertext = self
+            .cipher
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: plaintext.as_bytes(),
+                    aad: uid.as_bytes(),
+                },
+            )
+            .map_err(|e| AppError::Internal(format!("AES-GCM encryption failed: {e}")))?;
+
+        Ok(format!(
+            "{}{}:{}:{}",
+            KEY_VERSION_V2_PREFIX,
+            self.key_id,
+            hex::encode(nonce),
+            hex::encode(ciphertext)
+        ))
+    }
+
+    /// Decrypt an addon API key bound to `uid` (`v2:` verified with AAD, or legacy `v1:`).
+    pub fn decrypt_for_uid(&self, uid: &str, encrypted_str: &str) -> Result<String> {
+        if let Some(payload) = encrypted_str.strip_prefix(KEY_VERSION_V2_PREFIX) {
+            return self.decrypt_parts(payload, Some(uid.as_bytes()));
+        }
+        self.decrypt(encrypted_str)
+    }
+
     /// Decrypt a `v1:<key-id>:<nonce>:<ciphertext>` value back to the plaintext.
     pub fn decrypt(&self, encrypted_str: &str) -> Result<String> {
         let payload = encrypted_str
@@ -195,6 +228,10 @@ impl ApiKeyVault {
                 )
             })?;
 
+        self.decrypt_parts(payload, None)
+    }
+
+    fn decrypt_parts(&self, payload: &str, aad: Option<&[u8]>) -> Result<String> {
         let parts: Vec<&str> = payload.split(':').collect();
         if parts.len() != 3 {
             return Err(AppError::Verification(
@@ -227,10 +264,17 @@ impl ApiKeyVault {
         }
 
         let nonce = Nonce::from_slice(&nonce_bytes);
-        let decrypted_bytes = self
-            .cipher
-            .decrypt(nonce, ciphertext_bytes.as_slice())
-            .map_err(|e| AppError::Verification(format!("AES-GCM decryption failed: {e}")))?;
+        let decrypted_bytes = match aad {
+            Some(aad_bytes) => self.cipher.decrypt(
+                nonce,
+                Payload {
+                    msg: ciphertext_bytes.as_slice(),
+                    aad: aad_bytes,
+                },
+            ),
+            None => self.cipher.decrypt(nonce, ciphertext_bytes.as_slice()),
+        }
+        .map_err(|e| AppError::Verification(format!("AES-GCM decryption failed: {e}")))?;
 
         String::from_utf8(decrypted_bytes)
             .map_err(|e| AppError::Verification(format!("Decrypted bytes not valid UTF-8: {e}")))

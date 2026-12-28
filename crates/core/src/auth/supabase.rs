@@ -420,13 +420,6 @@ impl SupabaseClient {
     }
 
     /// Delete user account from Supabase GoTrue Auth using SECURITY DEFINER RPC.
-    pub async fn delete_user_account(&self, access_token: &str) -> Result<()> {
-        let _ = self
-            .rpc("delete_user_account", serde_json::json!({}), Some(access_token))
-            .await?;
-        Ok(())
-    }
-
     // ── Watchlist PostgREST Methods ──────────────────────────────────────────
 
     /// Retrieve watchlist for a profile from Supabase PostgREST.

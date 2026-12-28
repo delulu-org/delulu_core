@@ -42,7 +42,6 @@ use rand::RngCore;
 use serde_json::{json, Value};
 
 use delulu_core::addons::capabilities::{extract_api_key_gate, extract_capabilities};
-use delulu_core::addons::catalog::AddonCatalog;
 use delulu_core::addons::local::resolve_binary;
 use delulu_core::addons::local::installer::LocalAddonInstaller;
 use delulu_core::addons::local::trust::PAYLOAD_DOMAIN;

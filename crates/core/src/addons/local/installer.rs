@@ -169,21 +169,23 @@ impl LocalAddonInstaller {
             )));
         }
 
-        // 6. Save the binary under the addon's own directory. The record keeps
-        //    the *name*; the path is derived from the storage root on every use,
-        //    so the executable survives a data directory that moves.
+        let uid = crate::addons::types::compute_addon_uid(
+            crate::addons::AddonType::Local,
+            &manifest.id,
+            manifest_url.as_deref(),
+        );
+
+        // 6. Save the binary under the addon's UID directory.
         storage
-            .save_addon_binary(&manifest.id, &asset.binary_name, &binary_bytes)
+            .save_addon_binary(&uid, &asset.binary_name, &binary_bytes)
             .await?;
 
-        // 7. Extract the capability flags and the key gate, then record the row.
-        //    The row is what every later caller resolves the executable from, so
-        //    it is written last: a run that failed earlier left neither.
         let caps = extract_capabilities(&manifest_val);
         let api_key_gate = extract_api_key_gate(&manifest_val);
 
         let now = chrono::Utc::now().timestamp();
         let record = InstalledAddonRecord {
+            uid,
             addon_id: manifest.id.clone(),
             addon_type: crate::addons::AddonType::Local,
             name: manifest.name.clone(),
@@ -203,6 +205,8 @@ impl LocalAddonInstaller {
             api_key_required: api_key_gate.required,
             api_key_page_url: api_key_gate.page_url,
             api_key_encrypted: None,
+            available_version: None,
+            last_update_check_at: 0,
             installed_at: now,
             updated_at: now,
         };

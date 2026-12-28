@@ -4,8 +4,9 @@ use rusqlite::params;
 use std::collections::BTreeMap;
 
 use crate::database::sqlite::connection::DbManager;
-use crate::database::sqlite::traits::MetaRepository;
+use crate::database::sqlite::traits::{MetaRepository, TitleMetaRecord};
 use crate::error::{AppError, Result};
+use dad_local_core::{PopcornmeterRating, PopcornmeterState, TomatometerRating, TomatometerState};
 
 #[derive(Clone)]
 pub struct SqliteMetaRepository {
@@ -18,99 +19,47 @@ impl SqliteMetaRepository {
     }
 }
 
+fn tomatometer_state_to_str(state: TomatometerState) -> &'static str {
+    match state {
+        TomatometerState::Rotten => "rotten",
+        TomatometerState::Fresh => "fresh",
+        TomatometerState::CertifiedFresh => "certified_fresh",
+    }
+}
+
+fn tomatometer_state_from_str(raw: &str) -> Option<TomatometerState> {
+    match raw {
+        "rotten" => Some(TomatometerState::Rotten),
+        "fresh" => Some(TomatometerState::Fresh),
+        "certified_fresh" => Some(TomatometerState::CertifiedFresh),
+        _ => None,
+    }
+}
+
+fn popcornmeter_state_to_str(state: PopcornmeterState) -> &'static str {
+    match state {
+        PopcornmeterState::Tipped => "tipped",
+        PopcornmeterState::Full => "full",
+        PopcornmeterState::VerifiedHot => "verified_hot",
+    }
+}
+
+fn popcornmeter_state_from_str(raw: &str) -> Option<PopcornmeterState> {
+    match raw {
+        "tipped" => Some(PopcornmeterState::Tipped),
+        "full" => Some(PopcornmeterState::Full),
+        "verified_hot" => Some(PopcornmeterState::VerifiedHot),
+        _ => None,
+    }
+}
+
 #[async_trait]
 impl MetaRepository for SqliteMetaRepository {
-    async fn get_cached_trailers(
-        &self,
-        media_type: &str,
-        tmdb_id: u32,
-        season: Option<u32>,
-    ) -> Result<Option<Vec<String>>> {
-        let db = self.db.clone();
-        let mtype = media_type.to_string();
-        let season_num = season.unwrap_or(0) as i64;
-        let now = Utc::now().timestamp();
-
-        tokio::task::spawn_blocking(move || {
-            let conn = db.get_conn()?;
-            let mut stmt = conn
-                .prepare(
-                    r#"
-                    SELECT trailers_json, expires_at 
-                    FROM media_trailers 
-                    WHERE media_type = ?1 AND tmdb_id = ?2 AND season_number = ?3
-                    "#,
-                )
-                .map_err(|e| AppError::Database(e.to_string()))?;
-
-            let mut rows = stmt
-                .query(params![mtype, tmdb_id as i64, season_num])
-                .map_err(|e| AppError::Database(e.to_string()))?;
-
-            if let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
-                let expires_at: i64 = row.get(1).map_err(|e| AppError::Database(e.to_string()))?;
-                if expires_at < now {
-                    let _ = conn.execute(
-                        "DELETE FROM media_trailers WHERE media_type = ?1 AND tmdb_id = ?2 AND season_number = ?3",
-                        params![mtype, tmdb_id as i64, season_num],
-                    );
-                    return Ok(None);
-                }
-                let json_str: String = row.get(0).map_err(|e| AppError::Database(e.to_string()))?;
-                let list: Vec<String> = serde_json::from_str(&json_str)
-                    .map_err(|e| AppError::Database(format!("Corrupt trailers_json: {e}")))?;
-                Ok(Some(list))
-            } else {
-                Ok(None)
-            }
-        })
-        .await
-        .map_err(|e| AppError::Database(format!("Join error: {e}")))?
-    }
-
-    async fn save_trailers(
-        &self,
-        media_type: &str,
-        tmdb_id: u32,
-        season: Option<u32>,
-        trailers: &[String],
-        ttl_secs: i64,
-    ) -> Result<()> {
-        let db = self.db.clone();
-        let mtype = media_type.to_string();
-        let season_num = season.unwrap_or(0) as i64;
-        let json_str = serde_json::to_string(trailers)
-            .map_err(|e| AppError::Database(format!("Failed to serialize trailers: {e}")))?;
-        let now = Utc::now().timestamp();
-        let expires_at = now + ttl_secs;
-
-        tokio::task::spawn_blocking(move || {
-            let conn = db.get_conn()?;
-            conn.execute(
-                r#"
-                INSERT INTO media_trailers (
-                    media_type, tmdb_id, season_number, trailers_json, updated_at, expires_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                ON CONFLICT(media_type, tmdb_id, season_number) DO UPDATE SET
-                    trailers_json = excluded.trailers_json,
-                    updated_at = excluded.updated_at,
-                    expires_at = excluded.expires_at
-                "#,
-                params![mtype, tmdb_id as i64, season_num, json_str, now, expires_at],
-            )
-            .map_err(|e| AppError::Database(format!("Failed to save trailers: {e}")))?;
-
-            Ok(())
-        })
-        .await
-        .map_err(|e| AppError::Database(format!("Join error: {e}")))?
-    }
-
     async fn get_cached_title_meta(
         &self,
         media_type: &str,
         tmdb_id: u32,
-    ) -> Result<Option<(Option<String>, Option<f64>)>> {
+    ) -> Result<Option<TitleMetaRecord>> {
         let db = self.db.clone();
         let mtype = media_type.to_string();
         let now = Utc::now().timestamp();
@@ -120,8 +69,9 @@ impl MetaRepository for SqliteMetaRepository {
             let mut stmt = conn
                 .prepare(
                     r#"
-                    SELECT imdb_id, overall_imdb_rating, expires_at 
-                    FROM media_title_meta 
+                    SELECT imdb_id, overall_imdb_rating, tomatometer_score, tomatometer_state,
+                           popcornmeter_score, popcornmeter_state, metacritic_score, expires_at
+                    FROM media_title_meta
                     WHERE media_type = ?1 AND tmdb_id = ?2
                     "#,
                 )
@@ -132,7 +82,7 @@ impl MetaRepository for SqliteMetaRepository {
                 .map_err(|e| AppError::Database(e.to_string()))?;
 
             if let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
-                let expires_at: i64 = row.get(2).map_err(|e| AppError::Database(e.to_string()))?;
+                let expires_at: i64 = row.get(7).map_err(|e| AppError::Database(e.to_string()))?;
                 if expires_at < now {
                     let _ = conn.execute(
                         "DELETE FROM media_title_meta WHERE media_type = ?1 AND tmdb_id = ?2",
@@ -141,8 +91,34 @@ impl MetaRepository for SqliteMetaRepository {
                     return Ok(None);
                 }
                 let imdb_id: Option<String> = row.get(0).map_err(|e| AppError::Database(e.to_string()))?;
-                let rating: Option<f64> = row.get(1).map_err(|e| AppError::Database(e.to_string()))?;
-                Ok(Some((imdb_id, rating)))
+                let overall_imdb_rating: Option<f64> = row.get(1).map_err(|e| AppError::Database(e.to_string()))?;
+                let tm_score: Option<i64> = row.get(2).map_err(|e| AppError::Database(e.to_string()))?;
+                let tm_state: Option<String> = row.get(3).map_err(|e| AppError::Database(e.to_string()))?;
+                let pm_score: Option<i64> = row.get(4).map_err(|e| AppError::Database(e.to_string()))?;
+                let pm_state: Option<String> = row.get(5).map_err(|e| AppError::Database(e.to_string()))?;
+                let mc_score: Option<i64> = row.get(6).map_err(|e| AppError::Database(e.to_string()))?;
+
+                let tomatometer = match (tm_score, tm_state.as_deref().and_then(tomatometer_state_from_str)) {
+                    (Some(s), Some(state)) if (0..=100).contains(&s) => {
+                        Some(TomatometerRating { score: s as u8, state })
+                    }
+                    _ => None,
+                };
+                let popcornmeter = match (pm_score, pm_state.as_deref().and_then(popcornmeter_state_from_str)) {
+                    (Some(s), Some(state)) if (0..=100).contains(&s) => {
+                        Some(PopcornmeterRating { score: s as u8, state })
+                    }
+                    _ => None,
+                };
+                let metacritic_score = mc_score.filter(|s| (0..=100).contains(s)).map(|s| s as u8);
+
+                Ok(Some(TitleMetaRecord {
+                    imdb_id,
+                    overall_imdb_rating,
+                    tomatometer,
+                    popcornmeter,
+                    metacritic_score,
+                }))
             } else {
                 Ok(None)
             }
@@ -155,13 +131,18 @@ impl MetaRepository for SqliteMetaRepository {
         &self,
         media_type: &str,
         tmdb_id: u32,
-        imdb_id: Option<&str>,
-        overall_rating: Option<f64>,
+        meta: &TitleMetaRecord,
         ttl_secs: i64,
     ) -> Result<()> {
         let db = self.db.clone();
         let mtype = media_type.to_string();
-        let imdb = imdb_id.map(|s| s.to_string());
+        let imdb = meta.imdb_id.clone();
+        let overall_rating = meta.overall_imdb_rating;
+        let tm_score = meta.tomatometer.map(|t| t.score as i64);
+        let tm_state = meta.tomatometer.map(|t| tomatometer_state_to_str(t.state).to_string());
+        let pm_score = meta.popcornmeter.map(|p| p.score as i64);
+        let pm_state = meta.popcornmeter.map(|p| popcornmeter_state_to_str(p.state).to_string());
+        let mc_score = meta.metacritic_score.map(|s| s as i64);
         let now = Utc::now().timestamp();
         let expires_at = now + ttl_secs;
 
@@ -170,15 +151,34 @@ impl MetaRepository for SqliteMetaRepository {
             conn.execute(
                 r#"
                 INSERT INTO media_title_meta (
-                    media_type, tmdb_id, imdb_id, overall_imdb_rating, updated_at, expires_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    media_type, tmdb_id, imdb_id, overall_imdb_rating,
+                    tomatometer_score, tomatometer_state, popcornmeter_score, popcornmeter_state,
+                    metacritic_score, updated_at, expires_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                 ON CONFLICT(media_type, tmdb_id) DO UPDATE SET
                     imdb_id = COALESCE(excluded.imdb_id, media_title_meta.imdb_id),
                     overall_imdb_rating = COALESCE(excluded.overall_imdb_rating, media_title_meta.overall_imdb_rating),
+                    tomatometer_score = COALESCE(excluded.tomatometer_score, media_title_meta.tomatometer_score),
+                    tomatometer_state = COALESCE(excluded.tomatometer_state, media_title_meta.tomatometer_state),
+                    popcornmeter_score = COALESCE(excluded.popcornmeter_score, media_title_meta.popcornmeter_score),
+                    popcornmeter_state = COALESCE(excluded.popcornmeter_state, media_title_meta.popcornmeter_state),
+                    metacritic_score = COALESCE(excluded.metacritic_score, media_title_meta.metacritic_score),
                     updated_at = excluded.updated_at,
                     expires_at = excluded.expires_at
                 "#,
-                params![mtype, tmdb_id as i64, imdb, overall_rating, now, expires_at],
+                params![
+                    mtype,
+                    tmdb_id as i64,
+                    imdb,
+                    overall_rating,
+                    tm_score,
+                    tm_state,
+                    pm_score,
+                    pm_state,
+                    mc_score,
+                    now,
+                    expires_at
+                ],
             )
             .map_err(|e| AppError::Database(format!("Failed to save title meta: {e}")))?;
 

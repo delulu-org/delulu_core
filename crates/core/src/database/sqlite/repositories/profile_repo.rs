@@ -148,22 +148,18 @@ impl ProfileRepository for SqliteProfileRepository {
     }
 
     async fn create_profile(&self, owner_id: &str, dto: CreateProfileDto) -> Result<Profile> {
-        let count = self.count_profiles(owner_id).await?;
-        if count >= MAX_PROFILES {
-            return Err(AppError::Validation(format!(
-                "Maximum of {MAX_PROFILES} profiles allowed per account"
-            )));
-        }
-
-        let id  = Uuid::new_v4().to_string();
+        let id = Uuid::new_v4().to_string();
         let oid = owner_id.to_string();
-        let db  = self.db.clone();
+        let db = self.db.clone();
         let now = chrono::Utc::now().timestamp();
 
         let pin_hash = if let Some(ref pin) = dto.pin {
-            let trimmed = pin.trim();
+            let trimmed = pin.trim().to_string();
             if !trimmed.is_empty() {
-                let hash = self.vault.hash_pin(trimmed)?;
+                let vault = self.vault.clone();
+                let hash = tokio::task::spawn_blocking(move || vault.hash_pin(&trimmed))
+                    .await
+                    .map_err(|e| AppError::Database(format!("Join error: {e}")))??;
                 Some(hash)
             } else {
                 None
@@ -177,24 +173,18 @@ impl ProfileRepository for SqliteProfileRepository {
             _ => dto.name.trim().to_string(),
         };
 
-        let id_c         = id.clone();
-        let name_c       = dto.name.trim().to_string();
-        let seed_c       = avatar_seed.clone();
-        let pin_hash_c   = pin_hash.clone();
+        let id_c = id.clone();
+        let name_c = dto.name.trim().to_string();
+        let seed_c = avatar_seed.clone();
+        let pin_hash_c = pin_hash.clone();
 
-        let is_root = count == 0;
-        let is_root_raw = if is_root { 1 } else { 0 };
+        let is_root = tokio::task::spawn_blocking(move || -> Result<bool> {
+            let mut conn = db.get_conn()?;
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| AppError::Database(e.to_string()))?;
 
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            let conn = db.get_conn()?;
-
-            // An account is created only by an explicit action on the account
-            // endpoint. This used to `INSERT OR IGNORE INTO accounts` to satisfy
-            // the foreign key, which meant creating a profile created the account
-            // as a side effect and turned `has_account` true without the user
-            // ever asking for an account. Now the precondition is checked, not
-            // conjured.
-            let account_exists: i64 = conn
+            let account_exists: i64 = tx
                 .query_row(
                     "SELECT COUNT(*) FROM accounts WHERE id = ?1",
                     params![&oid],
@@ -207,13 +197,30 @@ impl ProfileRepository for SqliteProfileRepository {
                 ));
             }
 
-            conn.execute(
+            let count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM profiles WHERE owner_id = ?1",
+                    params![&oid],
+                    |row| row.get(0),
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            if count as usize >= MAX_PROFILES {
+                return Err(AppError::Validation(format!(
+                    "Maximum of {MAX_PROFILES} profiles allowed per account"
+                )));
+            }
+
+            let is_root = count == 0;
+            let is_root_raw = if is_root { 1 } else { 0 };
+            tx.execute(
                 "INSERT INTO profiles (id, owner_id, name, avatar_seed, pin_hash, is_root, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![id_c, oid, name_c, seed_c, pin_hash_c, is_root_raw, now],
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
-            Ok(())
+
+            tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
+            Ok(is_root)
         })
         .await
         .map_err(|e| AppError::Database(format!("Join error: {e}")))??;

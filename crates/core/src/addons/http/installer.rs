@@ -77,8 +77,14 @@ impl HttpAddonInstaller {
         let caps = manifest.capability_flags();
         let api_key_gate = manifest.api_key_gate();
         let now = chrono::Utc::now().timestamp();
+        let uid = crate::addons::types::compute_addon_uid(
+            AddonType::Http,
+            &manifest.id,
+            manifest_url.as_deref(),
+        );
 
         let record = InstalledAddonRecord {
+            uid,
             addon_id: manifest.id.clone(),
             addon_type: AddonType::Http,
             name: manifest.name.clone(),
@@ -99,6 +105,8 @@ impl HttpAddonInstaller {
             api_key_required: api_key_gate.required,
             api_key_page_url: api_key_gate.page_url,
             api_key_encrypted: None,
+            available_version: None,
+            last_update_check_at: 0,
             installed_at: now,
             updated_at: now,
         };
