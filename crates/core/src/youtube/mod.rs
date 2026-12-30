@@ -222,6 +222,13 @@ pub async fn get_or_init_session(state: &AppState, video_id: &str) -> Result<Arc
         return Ok(existing);
     }
 
+    let init_lock = YOUTUBE_STORE.session_init_lock(video_id).await;
+    let _guard = init_lock.lock().await;
+
+    if let Some(existing) = YOUTUBE_STORE.get_session(video_id) {
+        return Ok(existing);
+    }
+
     let extracted = extract_and_cache(state, video_id).await?;
     let audio_url = extracted
         .audio_url

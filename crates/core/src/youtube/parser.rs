@@ -63,11 +63,14 @@ fn extract_path_segment(path: &str, segment: &str) -> Option<String> {
 
 /// Extract `ytInitialPlayerResponse` JSON from YouTube watch page HTML.
 pub fn extract_player_response(html: &str) -> Result<serde_json::Value> {
-    for pattern in [
-        r"ytInitialPlayerResponse\s*=\s*",
-        r"var\s+ytInitialPlayerResponse\s*=\s*",
-    ] {
-        let re = Regex::new(pattern)?;
+    static RE_1: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"ytInitialPlayerResponse\s*=\s*").expect("valid regex")
+    });
+    static RE_2: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"var\s+ytInitialPlayerResponse\s*=\s*").expect("valid regex")
+    });
+
+    for re in [&*RE_1, &*RE_2] {
         if let Some(m) = re.find(html) {
             if let Some(json_val) = extract_json_object(html, m.end()) {
                 return Ok(json_val);
@@ -79,8 +82,10 @@ pub fn extract_player_response(html: &str) -> Result<serde_json::Value> {
 
 /// Extract `ytcfg` data from YouTube watch page HTML.
 pub fn extract_ytcfg(html: &str) -> Option<serde_json::Value> {
-    let re = Regex::new(r"ytcfg\.set\s*\(\s*").ok()?;
-    for m in re.find_iter(html) {
+    static RE_YTCFG: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"ytcfg\.set\s*\(\s*").expect("valid regex")
+    });
+    for m in RE_YTCFG.find_iter(html) {
         if let Some(json) = extract_json_object(html, m.end()) {
             return Some(json);
         }

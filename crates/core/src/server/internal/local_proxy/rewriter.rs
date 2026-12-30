@@ -75,12 +75,11 @@ pub fn verify_and_decode_segment_url(
     Ok(absolute_url)
 }
 
-/// Resolves a relative URL against a base URL.
-pub fn resolve_url(base: &str, relative: &str) -> String {
+fn resolve_url_with_base(parsed_base: Option<&Url>, base: &str, relative: &str) -> String {
     if relative.starts_with("http://") || relative.starts_with("https://") {
         return relative.to_string();
     }
-    if let Ok(base_parsed) = Url::parse(base) {
+    if let Some(base_parsed) = parsed_base {
         if let Ok(resolved) = base_parsed.join(relative) {
             return resolved.to_string();
         }
@@ -90,6 +89,15 @@ pub fn resolve_url(base: &str, relative: &str) -> String {
         base.trim_end_matches('/'),
         relative.trim_start_matches('/')
     )
+}
+
+/// Resolves a relative URL against a base URL.
+pub fn resolve_url(base: &str, relative: &str) -> String {
+    if relative.starts_with("http://") || relative.starts_with("https://") {
+        return relative.to_string();
+    }
+    let parsed = Url::parse(base).ok();
+    resolve_url_with_base(parsed.as_ref(), base, relative)
 }
 
 /// Rewrite an HLS playlist (.m3u8) so all sub-resources (segments, keys, maps, variant playlists)
@@ -103,6 +111,7 @@ pub fn rewrite_hls_playlist(
 ) -> String {
     let mut out = String::with_capacity(body.len() * 2);
     let prefix = proxy_prefix.trim_end_matches('/');
+    let parsed_base = Url::parse(base_url).ok();
 
     for line in body.lines() {
         let trimmed = line.trim();
@@ -113,8 +122,12 @@ pub fn rewrite_hls_playlist(
         }
 
         if trimmed.starts_with('#') {
+            if !line.contains("URI=\"") {
+                out.push_str(line);
+                out.push('\n');
+                continue;
+            }
             // Check for URI="..." in tags like #EXT-X-KEY, #EXT-X-MAP, #EXT-X-MEDIA
-            let mut rewritten = String::with_capacity(line.len() * 2);
             let mut cursor = 0;
 
             while let Some(start) = line[cursor..].find("URI=\"") {
@@ -123,25 +136,35 @@ pub fn rewrite_hls_playlist(
                 if let Some(end) = line[attr_val_start..].find('"') {
                     let abs_end = attr_val_start + end;
                     let uri = &line[attr_val_start..abs_end];
-                    let abs_uri = resolve_url(base_url, uri);
+                    let abs_uri = resolve_url_with_base(parsed_base.as_ref(), base_url, uri);
                     let seg_token = sign_segment_url(secret, token, &abs_uri);
 
-                    rewritten.push_str(&line[cursor..abs_start]);
-                    rewritten.push_str(&format!("URI=\"{}/{}/seg/{}\"", prefix, token, seg_token));
+                    out.push_str(&line[cursor..abs_start]);
+                    out.push_str("URI=\"");
+                    out.push_str(prefix);
+                    out.push_str("/");
+                    out.push_str(token);
+                    out.push_str("/seg/");
+                    out.push_str(&seg_token);
+                    out.push('"');
                     cursor = abs_end + 1;
                 } else {
                     break;
                 }
             }
 
-            rewritten.push_str(&line[cursor..]);
-            out.push_str(&rewritten);
+            out.push_str(&line[cursor..]);
             out.push('\n');
         } else {
             // Segment or child playlist URL line
-            let abs = resolve_url(base_url, trimmed);
+            let abs = resolve_url_with_base(parsed_base.as_ref(), base_url, trimmed);
             let seg_token = sign_segment_url(secret, token, &abs);
-            out.push_str(&format!("{}/{}/seg/{}\n", prefix, token, seg_token));
+            out.push_str(prefix);
+            out.push('/');
+            out.push_str(token);
+            out.push_str("/seg/");
+            out.push_str(&seg_token);
+            out.push('\n');
         }
     }
 

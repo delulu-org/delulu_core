@@ -33,6 +33,8 @@ pub struct YouTubeRemuxStore {
     next_seq: AtomicU64,
     /// Serializes uncached YouTube extractions to avoid burst bot-detection.
     extract_lock: tokio::sync::Mutex<()>,
+    /// Single-flight locks per `video_id` for `Session::new`.
+    session_init_locks: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl YouTubeRemuxStore {
@@ -46,6 +48,7 @@ impl YouTubeRemuxStore {
             sessions: RwLock::new(HashMap::new()),
             next_seq: AtomicU64::new(1),
             extract_lock: tokio::sync::Mutex::new(()),
+            session_init_locks: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -55,6 +58,17 @@ impl YouTubeRemuxStore {
 
     pub fn extract_lock(&self) -> &tokio::sync::Mutex<()> {
         &self.extract_lock
+    }
+
+    pub async fn session_init_lock(&self, video_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.session_init_locks.lock().await;
+        if locks.len() >= 64 {
+            locks.retain(|_, v| Arc::strong_count(v) > 1);
+        }
+        locks
+            .entry(video_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     pub fn mint_token(&self, video_id: &str) -> String {

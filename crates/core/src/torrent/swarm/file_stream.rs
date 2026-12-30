@@ -251,7 +251,14 @@ impl LocklessFileStream {
                         }
                     }
                 }
-                res = self.partial_rx.recv() => {
+                res = async {
+                    loop {
+                        match self.partial_rx.recv().await {
+                            Ok(pa) if pa.v_idx != v_piece => continue,
+                            other => break other,
+                        }
+                    }
+                } => {
                     match res {
                         Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(broadcast::error::RecvError::Closed) => return Ok(None),

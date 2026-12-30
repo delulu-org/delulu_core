@@ -210,6 +210,9 @@ impl PieceBuffer {
                 .expect("partial slot present")
                 .freeze();
             let len = full.len();
+            if self.buffer.len() < self.parts {
+                self.buffer.resize(self.parts, None);
+            }
             self.buffer[idx] = Some(full.clone());
             self.buffered += 1;
             self.missing = self.missing.saturating_sub(len);
@@ -334,5 +337,14 @@ mod tests {
         assert_eq!(p.buffer.capacity(), 0);
         assert_eq!(p.partials.capacity(), 0);
         assert_eq!(p.requested.capacity(), 0);
+    }
+
+    #[test]
+    fn write_partial_completing_before_set_resizes_buffer() {
+        let mut p = PieceBuffer::new(2 * BLOCK_SIZE);
+        let (done, have) = p.write_partial(1, &vec![0x55u8; BLOCK_SIZE]);
+        assert!(done.is_some());
+        assert_eq!(have, BLOCK_SIZE);
+        assert!(p.has(1));
     }
 }

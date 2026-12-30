@@ -227,6 +227,7 @@ where
 
     let (mut read_half, mut write_half) = tokio::io::split(stream);
     let mut in_buffer = BytesMut::with_capacity(64 * 1024);
+    let mut last_partial_sent_len: usize = 0;
     let mut write_buf = vec![0u8; 256];
     let mut out_batch = Vec::with_capacity(4096);
     let mut speedometer = Speedometer::new(5);
@@ -300,7 +301,10 @@ where
                                     let expected_payload = len_prefix - 9;
                                     if expected_payload <= BLOCK_SIZE {
                                         let avail = in_buffer.len() - 13;
-                                        if avail > 0 && avail < expected_payload {
+                                        if avail > 0
+                                            && avail < expected_payload
+                                            && avail.saturating_sub(last_partial_sent_len) >= 4096
+                                        {
                                             let piece_idx = u32::from_be_bytes([
                                                 in_buffer[5], in_buffer[6], in_buffer[7], in_buffer[8],
                                             ]);
@@ -308,17 +312,24 @@ where
                                                 in_buffer[9], in_buffer[10], in_buffer[11], in_buffer[12],
                                             ]);
                                             let frag = Bytes::copy_from_slice(&in_buffer[13..]);
-                                            let _ = event_tx.try_send(WireEvent::BlockPartial {
-                                                wire_id,
-                                                piece_idx,
-                                                begin,
-                                                data: frag,
-                                            });
+                                            if event_tx
+                                                .try_send(WireEvent::BlockPartial {
+                                                    wire_id,
+                                                    piece_idx,
+                                                    begin,
+                                                    data: frag,
+                                                })
+                                                .is_ok()
+                                            {
+                                                last_partial_sent_len = avail;
+                                            }
                                         }
                                     }
                                 }
                                 break;
                             }
+
+                            last_partial_sent_len = 0;
 
                             if len_prefix == 0 {
                                 let _ = in_buffer.split_to(4);

@@ -20,7 +20,7 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use bytes::Bytes;
-use futures_util::future::try_join_all;
+use futures_util::future::join_all;
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
 
@@ -882,14 +882,27 @@ impl Session {
             bail!("at least one video URL is required");
         }
         let video_futs = video_urls.iter().map(|url| fetch_track(client, url));
-        let (fetched, audio) = tokio::try_join!(try_join_all(video_futs), fetch_track(client, audio_url))?;
+        let (video_results, audio_res) =
+            tokio::join!(join_all(video_futs), fetch_track(client, audio_url));
+        let audio = audio_res?;
 
         if audio.kind != TrackKind::Audio {
             bail!("the audio URL is not audio-only");
         }
-        let mut videos: Vec<Track> = fetched
+        let mut videos: Vec<Track> = video_results
             .into_iter()
-            .filter(|t| t.kind == TrackKind::Video)
+            .zip(video_urls)
+            .filter_map(|(res, url)| match res {
+                Ok(t) if t.kind == TrackKind::Video => Some(t),
+                Ok(_) => {
+                    tracing::warn!("[YouTube Remux] Dropping non-video track {url}");
+                    None
+                }
+                Err(e) => {
+                    tracing::warn!("[YouTube Remux] Dropping failed video track {url}: {e}");
+                    None
+                }
+            })
             .collect();
         if videos.is_empty() {
             bail!("no valid video-only MP4 tracks found");
@@ -899,7 +912,7 @@ impl Session {
         videos.retain(|v| seen.insert(v.url.clone()));
         videos.sort_by_key(|v| v.bandwidth);
         dedupe_resolutions(&mut videos, prefer_codec);
-        validate_alignment(&videos)?;
+        retain_aligned(&mut videos);
 
         Ok(Self { videos, audio })
     }
@@ -1031,29 +1044,88 @@ fn dedupe_resolutions(videos: &mut Vec<Track>, prefer: CodecPreference) {
     });
 }
 
-fn validate_alignment(videos: &[Track]) -> Result<()> {
-    let Some(first) = videos.first() else {
-        return Ok(());
+fn is_aligned(a: &Track, b: &Track) -> bool {
+    if a.fragments.len() != b.fragments.len() {
+        return false;
+    }
+    let mut start_a = 0.0_f64;
+    let mut start_b = 0.0_f64;
+    let mut peak_drift = 0.0_f64;
+    for (fa, fb) in a.fragments.iter().zip(&b.fragments) {
+        start_a += a.fragment_duration_secs(fa);
+        start_b += b.fragment_duration_secs(fb);
+        peak_drift = peak_drift.max((start_b - start_a).abs());
+    }
+    peak_drift <= MAX_VARIANT_DRIFT_SECS
+}
+
+fn retain_aligned(videos: &mut Vec<Track>) {
+    if videos.len() <= 1 {
+        return;
+    }
+
+    // Pick the variant aligned with the largest consensus group; break ties by highest bandwidth
+    // (videos are sorted ascending by bandwidth, so higher index = higher bandwidth).
+    let Some(ref_idx) = (0..videos.len()).max_by_key(|&i| {
+        let aligned_count = videos.iter().filter(|v| is_aligned(&videos[i], v)).count();
+        (aligned_count, i)
+    }) else {
+        return;
     };
-    for (i, variant) in videos.iter().enumerate().skip(1) {
-        if variant.fragments.len() != first.fragments.len() {
-            bail!(
-                "ABR variants are not aligned: v{i} has {} segments vs v0 {}",
+
+    let reference = videos[ref_idx].clone();
+    videos.retain(|variant| {
+        if !is_aligned(&reference, variant) {
+            tracing::warn!(
+                "[YouTube Remux] Dropping misaligned variant ({}x{}): {} segments vs reference {}",
+                variant.resolution.map(|r| r.0).unwrap_or(0),
+                variant.resolution.map(|r| r.1).unwrap_or(0),
                 variant.fragments.len(),
-                first.fragments.len()
+                reference.fragments.len()
             );
+            return false;
         }
-        let mut start_first = 0.0_f64;
-        let mut start_cur = 0.0_f64;
-        let mut peak_drift = 0.0_f64;
-        for (a, b) in first.fragments.iter().zip(&variant.fragments) {
-            start_first += first.fragment_duration_secs(a);
-            start_cur += variant.fragment_duration_secs(b);
-            peak_drift = peak_drift.max((start_cur - start_first).abs());
-        }
-        if peak_drift > MAX_VARIANT_DRIFT_SECS {
-            bail!("ABR variants drift {peak_drift:.2}s from v0");
+        true
+    });
+}
+
+#[cfg(test)]
+mod alignment_tests {
+    use super::*;
+
+    fn dummy_track(url: &str, bandwidth: u64, seg_durations: &[u64]) -> Track {
+        Track {
+            url: url.to_string(),
+            kind: TrackKind::Video,
+            codec: "avc1.640028".to_string(),
+            bandwidth,
+            resolution: Some((1920, 1080)),
+            timescale: 1000,
+            duration_ticks: seg_durations.iter().sum(),
+            init: Bytes::new(),
+            fragments: seg_durations
+                .iter()
+                .enumerate()
+                .map(|(i, &d)| Fragment {
+                    offset: (i as u64) * 1000,
+                    size: 1000,
+                    duration_ticks: d,
+                })
+                .collect(),
+            independent: true,
         }
     }
-    Ok(())
+
+    #[test]
+    fn retain_aligned_drops_bad_v0_and_keeps_consensus_variants() {
+        let mut videos = vec![
+            dummy_track("bad_v0", 500_000, &[5000]),
+            dummy_track("good_720", 1_500_000, &[5000, 5000, 5000]),
+            dummy_track("good_1080", 3_000_000, &[5000, 5000, 5000]),
+            dummy_track("bad_drift", 4_000_000, &[8000, 5000, 2000]),
+        ];
+        retain_aligned(&mut videos);
+        let urls: Vec<&str> = videos.iter().map(|v| v.url.as_str()).collect();
+        assert_eq!(urls, vec!["good_720", "good_1080"]);
+    }
 }

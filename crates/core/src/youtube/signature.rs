@@ -106,14 +106,19 @@ impl JsChallengeSolver {
 }
 
 pub fn solve_sig(encrypted_sig: &str, spec: &[usize]) -> String {
-    spec.iter()
-        .filter_map(|&i| encrypted_sig.chars().nth(i))
-        .collect()
+    let chars: Vec<char> = encrypted_sig.chars().collect();
+    spec.iter().filter_map(|&i| chars.get(i)).collect()
 }
 
 pub fn extract_player_url(html: &str) -> Option<String> {
-    let re = Regex::new(r#"PLAYER_JS_URL"\s*:\s*"([^"]+)""#).ok()?;
-    if let Some(m) = re.captures(html) {
+    static RE_PLAYER_JS_URL: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"PLAYER_JS_URL"\s*:\s*"([^"]+)""#).expect("valid regex")
+    });
+    static RE_PLAYER_ID: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"/s/player/([a-fA-F0-9]{8,})/").expect("valid regex")
+    });
+
+    if let Some(m) = RE_PLAYER_JS_URL.captures(html) {
         let path = m.get(1)?.as_str();
         if path.starts_with("http") {
             return Some(path.to_string());
@@ -121,15 +126,34 @@ pub fn extract_player_url(html: &str) -> Option<String> {
         return Some(format!("https://www.youtube.com{path}"));
     }
 
-    let re2 = Regex::new(r"/s/player/([a-fA-F0-9]{8,})/").ok()?;
-    let player_id = re2.captures(html)?.get(1)?.as_str();
+    let player_id = RE_PLAYER_ID.captures(html)?.get(1)?.as_str();
     Some(format!(
         "https://www.youtube.com/s/player/{player_id}/player_ias.vflset/en_US/base.js"
     ))
 }
 
 pub async fn download_player_js(client: &Client, player_url: &str) -> Result<String> {
-    Ok(client.get(player_url).send().await?.text().await?)
+    static PLAYER_JS_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<(String, String)>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+    {
+        let cache = PLAYER_JS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, body)) = cache.iter().find(|(u, _)| u == player_url) {
+            return Ok(body.clone());
+        }
+    }
+
+    let body = client.get(player_url).send().await?.text().await?;
+    {
+        let mut cache = PLAYER_JS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if !cache.iter().any(|(u, _)| u == player_url) {
+            if cache.len() >= 4 {
+                cache.remove(0);
+            }
+            cache.push((player_url.to_string(), body.clone()));
+        }
+    }
+    Ok(body)
 }
 
 pub fn extract_n_from_url(url: &str) -> Option<String> {

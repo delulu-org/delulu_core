@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use super::session::StreamProxySession;
@@ -10,7 +11,7 @@ pub const DEFAULT_MAX_CONCURRENT_UPSTREAM: usize = 32;
 struct StreamProxyEntry {
     session: StreamProxySession,
     active_readers: usize,
-    last_active_at: i64,
+    last_active_at: Arc<AtomicI64>,
 }
 
 /// Per-boot in-memory stream proxy session store.
@@ -69,7 +70,7 @@ impl StreamProxyStore {
             StreamProxyEntry {
                 session,
                 active_readers,
-                last_active_at: now,
+                last_active_at: Arc::new(AtomicI64::new(now)),
             },
         );
         Ok(())
@@ -78,9 +79,9 @@ impl StreamProxyStore {
     /// Retrieve a stream session by its 64-char token and bump its activity timestamp.
     pub async fn get_session(&self, token: &str) -> Result<Option<StreamProxySession>> {
         let now = chrono::Utc::now().timestamp();
-        let mut lock = self.cache.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = lock.get_mut(token) {
-            entry.last_active_at = now;
+        let lock = self.cache.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = lock.get(token) {
+            entry.last_active_at.store(now, Ordering::Relaxed);
             return Ok(Some(entry.session.clone()));
         }
         Ok(None)
@@ -92,7 +93,7 @@ impl StreamProxyStore {
         let mut lock = self.cache.write().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = lock.get_mut(token) {
             entry.active_readers += 1;
-            entry.last_active_at = now;
+            entry.last_active_at.store(now, Ordering::Relaxed);
         }
     }
 
@@ -102,7 +103,7 @@ impl StreamProxyStore {
         let mut lock = self.cache.write().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = lock.get_mut(token) {
             entry.active_readers = entry.active_readers.saturating_sub(1);
-            entry.last_active_at = now;
+            entry.last_active_at.store(now, Ordering::Relaxed);
         }
     }
 
@@ -118,7 +119,8 @@ impl StreamProxyStore {
         let mut lock = self.cache.write().unwrap_or_else(|e| e.into_inner());
         let before = lock.len();
         lock.retain(|_, entry| {
-            entry.active_readers > 0 || now.saturating_sub(entry.last_active_at) < max_idle_secs
+            entry.active_readers > 0
+                || now.saturating_sub(entry.last_active_at.load(Ordering::Relaxed)) < max_idle_secs
         });
         Ok(before.saturating_sub(lock.len()))
     }

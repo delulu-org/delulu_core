@@ -1,9 +1,11 @@
 //! Outbound HTTP request guard, SSRF prevention, and DNS rebinding mitigations.
 
 use futures_util::StreamExt;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::HeaderMap;
 use reqwest::{Client, ClientBuilder, Response, StatusCode, Url};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::error::{AppError, Result};
@@ -434,16 +436,128 @@ pub async fn safe_download_binary(download_url: &str, policy: OutboundPolicy) ->
     Ok(binary_bytes)
 }
 
+/// Fast synchronous URL & IP-literal validation without blocking on hostname DNS.
+/// Hostnames are validated at connect time by `SsrfSafeDnsResolver` inside the pooled client.
+fn validate_url_fast(
+    url_str: &str,
+    require_https: bool,
+    policy: OutboundPolicy,
+) -> Result<Url> {
+    let url = Url::parse(url_str).map_err(|e| {
+        tracing::warn!("[Outbound] Invalid URL '{url_str}': {e}");
+        AppError::Validation(
+            "Invalid URL — please enter a valid http:// or https:// address.".to_string(),
+        )
+    })?;
+    let scheme = url.scheme();
+    if scheme != "http" && scheme != "https" {
+        return Err(AppError::Validation(
+            "Only http:// and https:// URLs are allowed.".to_string(),
+        ));
+    }
+    if require_https && scheme != "https" && !policy.allow_private {
+        return Err(AppError::Validation("HTTPS is required for this URL.".to_string()));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(AppError::Validation(
+            "URLs containing embedded credentials are not allowed.".to_string(),
+        ));
+    }
+    let host_str = url
+        .host_str()
+        .ok_or_else(|| AppError::Validation("URL does not contain a valid host.".to_string()))?;
+    if let Ok(ip) = host_str.parse::<IpAddr>() {
+        if !policy.allow_private && is_restricted_ip(ip) {
+            tracing::warn!("[Outbound] Blocked restricted IP '{ip}'");
+            return Err(AppError::Validation(
+                "Blocked unsafe or private network URL.".to_string(),
+            ));
+        }
+    }
+    Ok(url)
+}
+
+struct SsrfSafeDnsResolver {
+    allow_private: bool,
+}
+
+impl Resolve for SsrfSafeDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let allow_private = self.allow_private;
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::task::spawn_blocking(move || {
+                let iter = (host.as_str(), 0).to_socket_addrs()?;
+                let mut valid = Vec::new();
+                for addr in iter {
+                    if !allow_private && is_restricted_ip(addr.ip()) {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            format!("Blocked unsafe or private IP '{}' for '{host}'", addr.ip()),
+                        ));
+                    }
+                    valid.push(addr);
+                }
+                if valid.is_empty() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("No IP addresses resolved for '{host}'"),
+                    ));
+                }
+                Ok(valid)
+            })
+            .await
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
+}
+
+fn build_pooled_stream_client(policy: OutboundPolicy) -> Client {
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECT_HOPS {
+            return attempt.error("Too many redirects on media stream");
+        }
+        if let Err(e) = validate_url_fast(attempt.url().as_str(), false, policy) {
+            return attempt.error(format!("Stream redirect blocked: {e}"));
+        }
+        attempt.follow()
+    });
+
+    Client::builder()
+        .redirect(redirect_policy)
+        .dns_resolver(Arc::new(SsrfSafeDnsResolver {
+            allow_private: policy.allow_private,
+        }))
+        .pool_idle_timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .build()
+        .expect("Failed to build pooled streaming HTTP client")
+}
+
+fn pooled_stream_client(policy: OutboundPolicy) -> &'static Client {
+    static DEFAULT_CLIENT: OnceLock<Client> = OnceLock::new();
+    static PERMISSIVE_CLIENT: OnceLock<Client> = OnceLock::new();
+    if policy.allow_private {
+        PERMISSIVE_CLIENT.get_or_init(|| build_pooled_stream_client(policy))
+    } else {
+        DEFAULT_CLIENT.get_or_init(|| build_pooled_stream_client(policy))
+    }
+}
+
 /// Safely fetches an HLS playlist or text content with 2 MB max size.
 pub async fn safe_fetch_playlist(
     url: &str,
     headers: Option<&HeaderMap>,
     policy: OutboundPolicy,
 ) -> Result<(StatusCode, HeaderMap, String)> {
-    let validated = validate_url(url, false, policy).await?;
-    let client = build_safe_client_for_target(&validated, policy)?;
+    let validated_url = validate_url_fast(url, false, policy)?;
+    let client = pooled_stream_client(policy);
 
-    let mut req_builder = client.get(validated.url.as_str());
+    let mut req_builder = client.get(validated_url.as_str());
     if let Some(hdrs) = headers {
         req_builder = req_builder.headers(hdrs.clone());
     }
@@ -480,31 +594,10 @@ pub async fn safe_stream_upstream(
     range: Option<&str>,
     policy: OutboundPolicy,
 ) -> Result<Response> {
-    let validated = validate_url(url, false, policy).await?;
-    let socket_addr = SocketAddr::new(validated.resolved_ip, validated.port);
+    let validated_url = validate_url_fast(url, false, policy)?;
+    let client = pooled_stream_client(policy);
 
-    // For media streaming routes, we do not set a short total timeout, but enforce DNS pinning and redirects
-    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= MAX_REDIRECT_HOPS {
-            return attempt.error("Too many redirects on media stream");
-        }
-        if let Err(e) =
-            tokio::task::block_in_place(|| validate_url_sync(attempt.url(), false, policy))
-        {
-            return attempt.error(format!("Stream redirect blocked: {e}"));
-        }
-        attempt.follow()
-    });
-
-    let client = Client::builder()
-        .redirect(redirect_policy)
-        .resolve(&validated.host, socket_addr)
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| AppError::Internal(format!("Failed to build streaming HTTP client: {e}")))?;
-
-    let mut req = client.get(validated.url.as_str()).headers(headers.clone());
+    let mut req = client.get(validated_url.as_str()).headers(headers.clone());
     if let Some(r) = range {
         req = req.header(reqwest::header::RANGE, r);
     }
